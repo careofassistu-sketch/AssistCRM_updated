@@ -1,13 +1,23 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
 import JSZip from 'jszip';
 
-const PORT = Number(process.env.PORT) || 3000;
+function resolvePort(): number {
+  const idx = process.argv.indexOf('--port');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const parsed = Number(process.argv[idx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return Number(process.env.PORT) || 3000;
+}
+
+const PORT = resolvePort();
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Signing secret for HMAC Bearer tokens (ephemeral in-memory fallback if env not set)
@@ -598,6 +608,40 @@ async function startServer() {
     });
   });
 
+  app.post(
+    '/api/auth/super-admin/change-password',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const env = getEnvSuperAdminConfig();
+      if (env.configured) {
+        res.status(409).json({
+          error:
+            'Super Admin password is controlled by the SUPER_ADMIN_PASSWORD environment secret. Update it in Settings -> Secrets (or your server .env) and restart.',
+        });
+        return;
+      }
+      if (!superAdminAccount) {
+        res.status(400).json({ error: 'Super Admin account is not initialized.' });
+        return;
+      }
+
+      const currentPassword = String(req.body?.currentPassword || '');
+      const newPassword = String(req.body?.newPassword || '');
+
+      if (!currentPassword || !verifyPassword(currentPassword, superAdminAccount.passwordHash)) {
+        res.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: 'New password must be at least 6 characters.' });
+        return;
+      }
+
+      superAdminAccount.passwordHash = hashPassword(newPassword);
+      res.json({ ok: true });
+    }
+  );
+
   // ---------------- AGENCY STAFF AUTH ROUTES (/login) ----------------
 
   app.get('/api/auth/agency/accounts', (_req: Request, res: Response) => {
@@ -846,10 +890,15 @@ async function startServer() {
 
   // ---------------- VITE DEV / STATIC PROD SERVING ----------------
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -866,7 +915,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Assist CRM 4 Travellers server running on http://0.0.0.0:${PORT}`);
   });
 }
