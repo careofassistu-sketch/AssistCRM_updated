@@ -1,0 +1,448 @@
+import React, { useState } from 'react';
+import { CheckCircle2, Download, Plus, Server, X } from 'lucide-react';
+import { useCrm } from '../../context/CrmContext';
+import { useAuth } from '../../context/AuthContext';
+import { MarketplaceTier } from '../../types/crm';
+
+export const SuperAdminPage: React.FC = () => {
+  const { state, updateCompanySettings, createCompany } = useCrm();
+  const { registerStaffCredential, superAdminToken } = useAuth();
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const handleDownloadBundle = async () => {
+    if (!superAdminToken) return;
+    setDownloadingBundle(true);
+    setDownloadError(null);
+    try {
+      const res = await fetch('/api/super-admin/download-bundle', {
+        headers: {
+          Authorization: `Bearer ${superAdminToken}`,
+        },
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setDownloadError(data.error || 'Could not generate deployment package.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'assist-crm-4-travellers-server-package.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(
+        'Server deployment package downloaded (assist-crm-4-travellers-server-package.zip). See DEPLOYMENT.md inside for VPS, Docker, and Nginx setup.'
+      );
+      setTimeout(() => setNotice(null), 7000);
+    } catch {
+      setDownloadError('Network error while downloading the server package.');
+    } finally {
+      setDownloadingBundle(false);
+    }
+  };
+  const [form, setForm] = useState({
+    name: '',
+    email: '',
+    adminPassword: '',
+    phone: '',
+    whatsappPhone: '',
+    address: '',
+    gstNumber: '',
+    marketplaceOptIn: true,
+    marketplaceTier: 'standard' as MarketplaceTier,
+    rankOrder: state.companies.length + 1,
+  });
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.name.trim() || !form.email.trim()) return;
+    const created = createCompany({
+      name: form.name,
+      email: form.email,
+      phone: form.phone,
+      whatsappPhone: form.whatsappPhone,
+      address: form.address,
+      gstNumber: form.gstNumber,
+      marketplaceOptIn: form.marketplaceOptIn,
+      marketplaceTier: form.marketplaceTier,
+      rankOrder: form.rankOrder,
+    });
+
+    await registerStaffCredential({
+      email: created.email,
+      name: `${created.name} Admin`,
+      password: form.adminPassword.trim() || undefined,
+      employeeId: state.employees.reduce((m, item) => Math.max(m, item.id), 0) + 1,
+      companyId: created.id,
+      companyName: created.name,
+      roleId: state.roles.reduce((m, item) => Math.max(m, item.id), 0) + 1,
+      roleName: 'Agency Admin',
+      portal: 'super_admin',
+    });
+
+    setNotice(
+      `Tenant "${created.name}" provisioned. Its Agency Admin (${created.email}) can now sign in at /login.`
+    );
+    setTimeout(() => setNotice(null), 6000);
+    setModalOpen(false);
+    setForm({
+      name: '',
+      email: '',
+      adminPassword: '',
+      phone: '',
+      whatsappPhone: '',
+      address: '',
+      gstNumber: '',
+      marketplaceOptIn: true,
+      marketplaceTier: 'standard',
+      rankOrder: state.companies.length + 2,
+    });
+  };
+
+  const totalPackages = state.packages.length;
+  const publicPackages = state.packages.filter((p) => {
+    const comp = state.companies.find((c) => c.id === p.companyId);
+    return comp?.status === 'active' && comp.marketplaceOptIn && p.isPublic;
+  }).length;
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-semibold text-ink">
+            Tenant Companies & Marketplace Governance
+          </h1>
+          <p className="text-xs text-slate-ink mt-1 max-w-2xl">
+            Provision agency tenants, issue initial Agency Admin logins, suspend or reactivate accounts, and govern Marketplace Tier (`premium` &gt; `featured` &gt; `standard`) and Rank Order sorting.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleDownloadBundle}
+            disabled={downloadingBundle}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-ink hover:bg-ink/90 disabled:opacity-50 text-white text-xs font-semibold"
+          >
+            <Download className="w-4 h-4" />
+            {downloadingBundle ? 'Building Package...' : 'Download Server Package (.zip)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-marigold hover:bg-marigold-deep text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            Provision New Company
+          </button>
+        </div>
+      </div>
+
+      {downloadError && (
+        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+          {downloadError}
+        </div>
+      )}
+
+      {/* Platform KPI Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-ink/12 rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-ink">Tenant Agencies</div>
+          <div className="font-mono text-2xl font-bold text-ink tabular-nums mt-1">
+            {state.companies.length}
+          </div>
+        </div>
+        <div className="bg-white border border-ink/12 rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-ink">Marketplace Opt-In</div>
+          <div className="font-mono text-2xl font-bold text-pine tabular-nums mt-1">
+            {state.companies.filter((c) => c.marketplaceOptIn && c.status === 'active').length}
+          </div>
+        </div>
+        <div className="bg-white border border-ink/12 rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-ink">Public Packages</div>
+          <div className="font-mono text-2xl font-bold text-ink tabular-nums mt-1">
+            {publicPackages} / {totalPackages}
+          </div>
+        </div>
+        <div className="bg-white border border-ink/12 rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-ink">Marketplace Requests</div>
+          <div className="font-mono text-2xl font-bold text-marigold-deep tabular-nums mt-1">
+            {state.bookingRequests.length}
+          </div>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="p-3.5 rounded-xl bg-pine/10 border border-pine/25 text-xs text-pine flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      <div className="bg-white border border-ink/12 rounded-xl overflow-x-auto">
+        <table className="w-full text-left border-collapse min-w-[820px] text-xs">
+          <thead>
+            <tr className="border-b border-ink/10 bg-paper/60 text-[11px] uppercase tracking-wider text-slate-ink">
+              <th className="py-3 px-4 font-semibold">Tenant Company</th>
+              <th className="py-3 px-4 font-semibold">Status</th>
+              <th className="py-3 px-4 font-semibold">Marketplace Opt-In</th>
+              <th className="py-3 px-4 font-semibold">Marketplace Tier</th>
+              <th className="py-3 px-4 font-semibold">Rank Order</th>
+              <th className="py-3 px-4 font-semibold text-right">Account Control</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-ink/8">
+            {state.companies.map((comp) => {
+              const pkgCount = state.packages.filter((p) => p.companyId === comp.id).length;
+              const staffCount = state.employees.filter((e) => e.companyId === comp.id).length;
+              return (
+                <tr key={comp.id} className="hover:bg-paper/40">
+                  <td className="py-3.5 px-4">
+                    <div className="font-semibold text-ink">
+                      #{comp.id} · {comp.name}
+                    </div>
+                    <div className="text-[11px] text-slate-ink font-mono mt-0.5">
+                      {comp.email} · {staffCount} staff · {pkgCount} packages
+                    </div>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <span
+                      className={`font-semibold capitalize ${
+                        comp.status === 'active' ? 'text-pine' : 'text-red-700'
+                      }`}
+                    >
+                      {comp.status}
+                    </span>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={comp.marketplaceOptIn}
+                        onChange={(e) =>
+                          updateCompanySettings(comp.id, { marketplaceOptIn: e.target.checked })
+                        }
+                        className="rounded border-ink/30 text-marigold focus:ring-marigold"
+                      />
+                      <span
+                        className={comp.marketplaceOptIn ? 'text-pine font-medium' : 'text-slate-ink'}
+                      >
+                        {comp.marketplaceOptIn ? 'Opted In' : 'Private'}
+                      </span>
+                    </label>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <select
+                      value={comp.marketplaceTier}
+                      onChange={(e) =>
+                        updateCompanySettings(comp.id, {
+                          marketplaceTier: e.target.value as MarketplaceTier,
+                        })
+                      }
+                      className="px-2.5 py-1 bg-white border border-ink/20 rounded-lg capitalize"
+                    >
+                      <option value="premium">Premium</option>
+                      <option value="featured">Featured</option>
+                      <option value="standard">Standard</option>
+                    </select>
+                  </td>
+                  <td className="py-3.5 px-4">
+                    <input
+                      type="number"
+                      min={1}
+                      max={999}
+                      value={comp.rankOrder}
+                      onChange={(e) =>
+                        updateCompanySettings(comp.id, {
+                          rankOrder: Math.max(1, Number(e.target.value) || 1),
+                        })
+                      }
+                      className="w-16 px-2 py-1 font-mono bg-white border border-ink/20 rounded-lg"
+                    />
+                  </td>
+                  <td className="py-3.5 px-4 text-right">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCompanySettings(comp.id, {
+                          status: comp.status === 'active' ? 'suspended' : 'active',
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-lg border font-medium ${
+                        comp.status === 'active'
+                          ? 'border-red-200 text-red-700 hover:bg-red-50'
+                          : 'border-pine/30 text-pine hover:bg-pine/10'
+                      }`}
+                    >
+                      {comp.status === 'active' ? 'Suspend Tenant' : 'Reactivate Tenant'}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Self-Hosting Deployment Package Card */}
+      <div className="bg-white border border-ink/12 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="space-y-1.5 max-w-2xl">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+            <Server className="w-4 h-4 text-marigold-deep" />
+            Self-Hosting Server Bundle (VPS · Docker · cPanel Node.js)
+          </div>
+          <p className="text-xs text-slate-ink leading-relaxed">
+            Downloads a clean, secret-free archive containing the full React/Vite source, Express API server, pre-built production bundle (<span className="font-mono">dist/</span>), <span className="font-mono">Dockerfile</span>, <span className="font-mono">docker-compose.yml</span>, PM2 <span className="font-mono">ecosystem.config.cjs</span>, <span className="font-mono">nginx.conf.example</span>, <span className="font-mono">.env.example</span>, and step-by-step <span className="font-mono">DEPLOYMENT.md</span>.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleDownloadBundle}
+          disabled={downloadingBundle}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-ink/20 bg-paper hover:bg-paper-warm text-ink text-xs font-semibold shrink-0 disabled:opacity-50"
+        >
+          <Download className="w-4 h-4 text-marigold-deep" />
+          {downloadingBundle ? 'Preparing ZIP...' : 'Download .zip Archive'}
+        </button>
+      </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4">
+          <div className="bg-white rounded-xl border border-ink/15 w-full max-w-lg shadow-xl">
+            <div className="px-5 py-4 border-b border-ink/10 flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-ink">
+                Provision Tenant Company & Admin Login
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="p-1 rounded-lg text-slate-ink hover:bg-paper"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreate} className="p-5 space-y-3.5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-ink mb-1">Agency Name *</label>
+                  <input
+                    required
+                    type="text"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-ink/20 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1">Initial Admin Email *</label>
+                  <input
+                    required
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    className="w-full px-3 py-2 font-mono border border-ink/20 rounded-lg"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-ink mb-1">
+                    Initial Agency Admin Password (optional — leave blank for first-login setup)
+                  </label>
+                  <input
+                    type="password"
+                    minLength={6}
+                    value={form.adminPassword}
+                    onChange={(e) => setForm({ ...form, adminPassword: e.target.value })}
+                    placeholder="Minimum 6 characters"
+                    className="w-full px-3 py-2 border border-ink/20 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1">Phone</label>
+                  <input
+                    type="tel"
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    className="w-full px-3 py-2 font-mono border border-ink/20 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1">WhatsApp Digits</label>
+                  <input
+                    type="text"
+                    value={form.whatsappPhone}
+                    onChange={(e) => setForm({ ...form, whatsappPhone: e.target.value })}
+                    placeholder="9198..."
+                    className="w-full px-3 py-2 font-mono border border-ink/20 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1">Marketplace Tier</label>
+                  <select
+                    value={form.marketplaceTier}
+                    onChange={(e) =>
+                      setForm({ ...form, marketplaceTier: e.target.value as MarketplaceTier })
+                    }
+                    className="w-full px-3 py-2 bg-white border border-ink/20 rounded-lg"
+                  >
+                    <option value="standard">Standard</option>
+                    <option value="featured">Featured</option>
+                    <option value="premium">Premium</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-ink mb-1">Rank Order</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.rankOrder}
+                    onChange={(e) => setForm({ ...form, rankOrder: Number(e.target.value) })}
+                    className="w-full px-3 py-2 font-mono border border-ink/20 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-ink mb-1">Address</label>
+                <input
+                  type="text"
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  className="w-full px-3 py-2 border border-ink/20 rounded-lg"
+                />
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.marketplaceOptIn}
+                  onChange={(e) => setForm({ ...form, marketplaceOptIn: e.target.checked })}
+                  className="rounded border-ink/30 text-marigold"
+                />
+                <span className="font-medium text-ink">Opt into Public Marketplace immediately</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-ink/15 font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-marigold hover:bg-marigold-deep text-white font-semibold"
+                >
+                  Provision Company
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

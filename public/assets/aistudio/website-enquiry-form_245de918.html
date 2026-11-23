@@ -1,0 +1,119 @@
+<!--
+  ============================================================
+  UNIQUE DESTINATION — ENQUIRY FORM (embed snippet)
+  ============================================================
+  HOW TO USE:
+  1. In WordPress, edit the page where you want this form.
+  2. Add a "Custom HTML" block (in the block editor: click + and
+     search "Custom HTML").
+  3. Paste this ENTIRE file's contents into that block.
+  4. Find the line that says:
+       const ENDPOINT_URL = "https://yourdomain.com/crm/public/enquiry_submit.php";
+     and change it to your actual CRM domain/path.
+  5. Find PASTE_YOUR_COMPANY_ID_HERE (in a hidden input near the top of
+     the form) and replace it with your actual Company ID — find this
+     number in the CRM under Settings.
+  5. Publish the page.
+
+  This form submits via JavaScript (fetch) to your CRM, where it creates
+  a lead automatically — same as a WhatsApp message would, just tagged
+  with source = "website" instead.
+  ============================================================
+-->
+
+<div id="ud-enquiry-form-wrapper" style="max-width:520px; margin:0 auto; font-family:Arial,Helvetica,sans-serif;">
+  <form id="ud-enquiry-form">
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Name *</label>
+      <input type="text" name="name" required style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px;">
+    </div>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Phone / WhatsApp Number *</label>
+      <input type="tel" name="phone" required placeholder="e.g. +91 99999 99999" style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px;">
+    </div>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Email</label>
+      <input type="email" name="email" style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px;">
+    </div>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Destination of Interest</label>
+      <input type="text" name="destination" placeholder="e.g. Ladakh, Kashmir, Spiti Valley" style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px;">
+    </div>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Preferred Travel Dates</label>
+      <input type="text" name="travel_dates" placeholder="e.g. Mid August 2026, flexible" style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px;">
+    </div>
+
+    <div style="margin-bottom:14px;">
+      <label style="display:block; font-weight:bold; font-size:14px; margin-bottom:4px;">Message</label>
+      <textarea name="message" rows="4" placeholder="Tell us about your trip plans, number of travelers, budget, etc." style="width:100%; padding:10px; border:1px solid #ccc; border-radius:4px; box-sizing:border-box; font-size:14px; font-family:inherit;"></textarea>
+    </div>
+
+    <!-- Your Company ID — find this in the CRM under Settings -->
+    <input type="hidden" name="company_id" value="2">
+
+    <!-- Honeypot field — hidden from real users, bots tend to fill every field they see -->
+    <div style="position:absolute; left:-9999px; top:-9999px;" aria-hidden="true">
+      <label>Website</label>
+      <input type="text" name="website_url" tabindex="-1" autocomplete="off">
+    </div>
+
+    <button type="submit" id="ud-submit-btn" style="width:100%; padding:12px; background:#1F4E79; color:#fff; border:none; border-radius:4px; font-size:16px; font-weight:bold; cursor:pointer;">
+      Send Enquiry
+    </button>
+
+    <div id="ud-form-message" style="margin-top:14px; padding:10px; border-radius:4px; font-size:14px; display:none;"></div>
+  </form>
+</div>
+
+<script>
+(function () {
+  // CHANGE THIS to your actual CRM domain and path:
+  const ENDPOINT_URL = "https://assistuindia.com/assistcrm/public/enquiry_submit.php";
+
+  const form = document.getElementById('ud-enquiry-form');
+  const btn = document.getElementById('ud-submit-btn');
+  const msgBox = document.getElementById('ud-form-message');
+
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    msgBox.style.display = 'none';
+
+    try {
+      const formData = new FormData(form);
+      const response = await fetch(ENDPOINT_URL, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await response.json();
+
+      msgBox.style.display = 'block';
+      if (data.success) {
+        msgBox.style.background = '#e9ffe9';
+        msgBox.style.color = '#2a7';
+        msgBox.textContent = data.message;
+        form.reset();
+      } else {
+        msgBox.style.background = '#ffe9e9';
+        msgBox.style.color = '#a00';
+        msgBox.textContent = data.message || 'Something went wrong. Please try again.';
+      }
+    } catch (err) {
+      msgBox.style.display = 'block';
+      msgBox.style.background = '#ffe9e9';
+      msgBox.style.color = '#a00';
+      msgBox.textContent = 'Could not send your enquiry. Please check your connection and try again, or contact us directly.';
+    }
+
+    btn.disabled = false;
+    btn.textContent = 'Send Enquiry';
+  });
+})();
+</script>

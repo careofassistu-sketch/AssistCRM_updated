@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #16283D;
+  --color-paper: #F8F6F1;
+  --color-marigold: #D98324;
+  --color-marigold-deep: #B96B18;
+  --color-pine: #1F5C50;
+  --color-slate: #435060;
+  --font-serif: 'Fraunces', Georgia, serif;
+  --font-sans: 'Work Sans', system-ui, sans-serif;
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+  }
+  body {
+    font-family: var(--font-sans);
+    background: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+  h1, h2, h3 {
+    font-family: var(--font-serif);
+  }
+  /* Hide scrollbars on the mobile shell for an app-like feel while keeping scroll functional */
+  ::-webkit-scrollbar { width: 0; height: 0; }
+}

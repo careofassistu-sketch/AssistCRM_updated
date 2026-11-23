@@ -1,0 +1,8 @@
+{
+  "name": "Assist CRM 4 Travellers",
+  "description": "Multi-tenant travel agency CRM, tour marketplace PWA, and embeddable website enquiry portal converted to React, TypeScript, and Vite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,266 @@
+/* assets/responsive.css
+   Shared layout rules, included on every page alongside each page's own
+   inline <style> block. Covers two things:
+   1. The left-sidebar app layout (includes/sidebar.php) — fixed sidebar
+      on desktop, off-canvas slide-in drawer on mobile with a backdrop,
+      used by all "main" pages (Leads, Bookings, Packages, Hotels,
+      Transport Agents, Reports, Employees, Settings).
+   2. Generic mobile-responsive fixes (forms, tables, buttons) that apply
+      to every page, including simpler detail pages that just have a
+      "← Back" link instead of the full sidebar. */
+
+* { -webkit-text-size-adjust: 100%; }
+body { margin: 0; }
+
+/* ============================================
+   SIDEBAR — desktop layout (default)
+   ============================================ */
+.sidebar-overlay { display: none; }
+.mobile-topbar { display: none; }
+
+.sidebar {
+    position: fixed;
+    top: 0; left: 0; bottom: 0;
+    width: 230px;
+    background: #1F4E79;
+    color: #fff;
+    display: flex;
+    flex-direction: column;
+    z-index: 100;
+    overflow-y: auto;
+}
+.sidebar-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 18px 16px;
+    font-weight: bold;
+    font-size: 15px;
+    border-bottom: 1px solid rgba(255,255,255,0.15);
+    line-height: 1.3;
+}
+.sidebar-brand img { height: 30px; width: auto; border-radius: 3px; flex-shrink: 0; }
+.sidebar-close { display: none; margin-left: auto; background: none; border: none; color: #fff; font-size: 22px; cursor: pointer; padding: 0 4px; }
+
+.sidebar-links { flex: 1; padding: 10px 0; display: flex; flex-direction: column; }
+.sidebar-links a {
+    color: rgba(255,255,255,0.85);
+    text-decoration: none;
+    padding: 12px 20px;
+    font-size: 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border-left: 3px solid transparent;
+}
+.sidebar-links a:hover { background: rgba(255,255,255,0.08); color: #fff; }
+.sidebar-links a.active { background: rgba(255,255,255,0.14); border-left-color: #fff; font-weight: bold; color: #fff; }
+.nav-icon { font-size: 15px; width: 18px; text-align: center; flex-shrink: 0; }
+
+.sidebar-footer { padding: 14px 20px; border-top: 1px solid rgba(255,255,255,0.15); font-size: 13px; }
+.sidebar-user { opacity: 0.75; margin-bottom: 6px; }
+.sidebar-footer .logout-link { color: #fff; text-decoration: none; opacity: 0.9; }
+.sidebar-footer .logout-link:hover { opacity: 1; text-decoration: underline; }
+
+/* Push page content right of the fixed sidebar. Each page's own
+   .container keeps centering/max-width WITHIN this remaining space. */
+.main-content {
+    margin-left: 230px;
+    min-height: 100vh;
+}
+
+/* Hamburger button used on the mobile top bar (and, harmlessly, ignored
+   wherever it doesn't appear in the markup) */
+.hamburger-btn {
+    display: none;
+    background: none;
+    border: none;
+    color: #fff;
+    font-size: 26px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 4px 8px;
+}
+
+@media (max-width: 900px) {
+    /* Sidebar becomes an off-canvas drawer, hidden by default */
+    .sidebar {
+        left: -260px;
+        width: 260px;
+        transition: left 0.25s ease;
+        box-shadow: 2px 0 16px rgba(0,0,0,0.25);
+    }
+    .sidebar.open { left: 0; }
+    .sidebar-close { display: block; }
+
+    .sidebar-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(0,0,0,0.45);
+        z-index: 95;
+    }
+    .sidebar-overlay.open { display: block; }
+
+    /* Mobile top app bar: hamburger + brand, fixed at top */
+    .mobile-topbar {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        position: fixed;
+        top: 0; left: 0; right: 0;
+        height: 54px;
+        background: #1F4E79;
+        color: #fff;
+        padding: 0 14px;
+        z-index: 90;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+    }
+    .mobile-topbar .hamburger-btn { display: block; padding: 4px; }
+    .mobile-topbar-brand { display: flex; align-items: center; gap: 8px; font-weight: bold; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mobile-topbar-brand img { height: 26px; width: auto; border-radius: 3px; flex-shrink: 0; }
+
+    .main-content {
+        margin-left: 0;
+        padding-top: 54px; /* clear the fixed mobile top bar */
+    }
+}
+
+@media (max-width: 640px) {
+    /* Simple detail-page topbars (just a "← Back" link, no sidebar) */
+    .topbar a {
+        font-size: 14px !important;
+    }
+
+    /* Page containers: less side padding on small screens */
+    .container {
+        padding: 0 10px !important;
+        margin: 14px auto !important;
+    }
+
+    /* Toolbar rows (title + action button, e.g. "Lead Inbox" + "+ Add Lead")
+       stack instead of squeezing onto one line */
+    .toolbar {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 10px;
+    }
+    .toolbar a, .toolbar button {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        text-align: center;
+    }
+
+    /* Toggle tabs with 3+ options (e.g. Hotel/Driver/Other vendor tabs)
+       get cramped at flex:1 on narrow screens — stack them instead.
+       2-option tabs (Full Payment/EMI) are left alone since two short
+       labels still fit fine side by side. .toggle-tabs-3 is an explicit
+       class for this (added where used); :has() is a modern-browser
+       fallback in case a page is missed. */
+    .toggle-tabs-3,
+    .toggle-tabs:has(label:nth-child(3)) {
+        flex-direction: column;
+    }
+    .row,
+    .row3 {
+        grid-template-columns: 1fr !important;
+    }
+
+    /* Panel+list page layouts (.container as a 2-col grid: sidebar form +
+       table, or chat + sidebar) stack into a single column. This is the
+       same .container class used for simple single-column pages too, so
+       we only force single-column display — pages that were already
+       single-column are unaffected since 1fr is their natural width anyway. */
+    .container {
+        display: block !important;
+    }
+    .container > * {
+        margin-bottom: 16px;
+    }
+
+    /* Line-item rows (bill_new.php) — keep as a flex row but let it wrap
+       so description/amount/remove button stack sanely on narrow screens */
+    .line-item-row {
+        display: flex !important;
+        flex-wrap: wrap;
+        gap: 6px !important;
+    }
+    .line-item-row input {
+        flex: 1 1 100%;
+    }
+    .line-item-row button {
+        flex: 0 0 auto;
+        width: auto !important;
+    }
+
+    /* Panels and forms: comfortable tap targets */
+    .panel {
+        padding: 16px !important;
+    }
+    input, select, textarea, button {
+        font-size: 16px !important; /* prevents iOS Safari auto-zoom on focus */
+    }
+    /* Button groups (Generate Bill / Vendor Payments / Itinerary etc.)
+       stack into a column on mobile — each child becomes full width */
+    .btn-group {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 8px !important;
+    }
+    .btn-group > * {
+        width: 100% !important;
+        box-sizing: border-box;
+        margin-left: 0 !important;
+        margin-top: 0 !important;
+        text-align: center;
+        display: block;
+    }
+    /* PDF download link groups (bill_view.php) — same treatment */
+    .pdf-links {
+        flex-direction: column !important;
+        gap: 8px !important;
+    }
+    .pdf-links > * {
+        width: 100%;
+        box-sizing: border-box;
+        text-align: center;
+        display: block;
+    }
+
+    /* Wide data tables: allow horizontal scroll within their own box
+       instead of squeezing columns unreadably or breaking page width */
+    table {
+        display: block;
+        overflow-x: auto;
+        white-space: nowrap;
+        -webkit-overflow-scrolling: touch;
+    }
+    /* Forms with table-like rows (line items, log-form rows) still need
+       to wrap normally, not scroll — opt out explicitly */
+    .line-item-row, .log-form {
+        display: flex !important;
+        flex-wrap: wrap;
+        white-space: normal;
+    }
+
+    /* Cards grid on Reports page */
+    .cards {
+        grid-template-columns: 1fr 1fr !important;
+    }
+
+    /* Filter bars: stack instead of squeezing horizontally */
+    .filter-bar {
+        flex-direction: column;
+        align-items: stretch !important;
+    }
+    .filter-bar > div {
+        width: 100%;
+    }
+}
+
+@media (max-width: 400px) {
+    .cards {
+        grid-template-columns: 1fr !important;
+    }
+}
