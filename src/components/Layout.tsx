@@ -56,10 +56,19 @@ export const Layout: React.FC = () => {
 
   // Lock CRM workspace strictly to the authenticated agency staff member's company & role
   useEffect(() => {
-    if (agencyUser && activeEmployee?.id !== agencyUser.employeeId) {
-      setActiveEmployee(agencyUser.employeeId);
+    if (
+      agencyUser &&
+      (activeEmployee?.id !== agencyUser.employeeId || activeCompany?.id !== agencyUser.companyId)
+    ) {
+      setActiveEmployee(agencyUser.employeeId, {
+        companyId: agencyUser.companyId,
+        email: agencyUser.email,
+        name: agencyUser.name,
+        roleId: agencyUser.roleId,
+        roleName: agencyUser.roleName,
+      });
     }
-  }, [agencyUser, activeEmployee?.id, setActiveEmployee]);
+  }, [agencyUser, activeEmployee?.id, activeCompany?.id, setActiveEmployee]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -80,8 +89,9 @@ export const Layout: React.FC = () => {
   }, [drawerOpen]);
 
   const handleLogout = async () => {
+    const companyId = activeCompany.id;
     await logoutAgency();
-    navigate('/login', { replace: true });
+    navigate(`/login?company=${companyId}`, { replace: true });
   };
 
   const companyLeads = state.leads.filter((l) => l.companyId === activeCompany.id);

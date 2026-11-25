@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { CheckCircle2, Code2, Copy, Send } from 'lucide-react';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { CheckCircle2, Send } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 
 export const EnquiryFormPage: React.FC = () => {
   const { state, createLead } = useCrm();
+  const params = useParams<{ companyId?: string }>();
   const [searchParams] = useSearchParams();
 
-  const queryCompanyId = Number(searchParams.get('company')) || state.companies[0]?.id || 1;
-  const [tab, setTab] = useState<'form' | 'embed'>('form');
-  const [targetCompanyId, setTargetCompanyId] = useState<number>(queryCompanyId);
+  const rawCompanyParam = params.companyId ?? searchParams.get('company');
+  const parsedCompanyId = rawCompanyParam ? Number(rawCompanyParam) : undefined;
+  const selectedCompany =
+    parsedCompanyId && Number.isInteger(parsedCompanyId) && parsedCompanyId > 0
+      ? state.companies.find((c) => c.id === parsedCompanyId) ?? null
+      : null;
+
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -21,14 +26,18 @@ export const EnquiryFormPage: React.FC = () => {
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
-  const [copied, setCopied] = useState(false);
-
-  const selectedCompany =
-    state.companies.find((c) => c.id === targetCompanyId) ?? state.companies[0];
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMessage(null);
+
+    if (!selectedCompany) {
+      setStatusMessage({
+        type: 'err',
+        text: 'Invalid enquiry link. Please use the direct enquiry URL shared by your travel agency.',
+      });
+      return;
+    }
 
     if (honeypot.trim() !== '') {
       setStatusMessage({ type: 'ok', text: 'Thank you! We received your enquiry.' });
@@ -80,31 +89,6 @@ export const EnquiryFormPage: React.FC = () => {
     setMessage('');
   };
 
-  const embedSnippet = `<!-- Assist CRM 4 Travellers — WordPress Custom HTML Block -->
-<div id="assist-crm-enquiry-widget">
-  <form id="assist-crm-form" method="POST" action="https://crm.yourdomain.com/api/public-enquiry">
-    <input type="hidden" name="company_id" value="${selectedCompany.id}" />
-    <input type="text" name="website_url" style="display:none" tabindex="-1" autocomplete="off" />
-    <label>Full Name * <input type="text" name="name" required /></label>
-    <label>Phone / WhatsApp * <input type="tel" name="phone" required /></label>
-    <label>Email <input type="email" name="email" /></label>
-    <label>Destination <input type="text" name="destination" placeholder="e.g. Ladakh, Kashmir" /></label>
-    <label>Preferred Travel Dates <input type="text" name="travel_dates" /></label>
-    <label>Message <textarea name="message" rows="3"></textarea></label>
-    <button type="submit">Send Travel Enquiry</button>
-  </form>
-</div>`;
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(embedSnippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // Fallback ignored
-    }
-  };
-
   return (
     <div className="min-h-screen bg-paper text-ink">
       <header className="h-16 bg-ink text-white border-b border-white/10">
@@ -112,87 +96,63 @@ export const EnquiryFormPage: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/assets/aistudio/icon-192_0226c5f0.png"
-              alt={selectedCompany.name}
+              alt={selectedCompany?.name ?? 'Travel Enquiry Portal'}
               className="w-8 h-8 rounded-lg shrink-0"
             />
             <div className="min-w-0">
               <div className="font-display text-sm font-semibold truncate">
-                {selectedCompany.name}
+                {selectedCompany ? selectedCompany.name : 'Travel Enquiry Portal'}
               </div>
-              <div className="text-[11px] text-white/65 truncate">Public Trip Enquiry Portal</div>
+              <div className="text-[11px] text-white/65 truncate">
+                {selectedCompany
+                  ? 'Direct Trip Enquiry Form'
+                  : 'Company-Specific Client Enquiry Form'}
+              </div>
             </div>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setTab('form')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
-                tab === 'form' ? 'bg-marigold text-white' : 'text-white/75 hover:bg-white/10'
-              }`}
-            >
-              Enquiry Form
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('embed')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 ${
-                tab === 'embed' ? 'bg-marigold text-white' : 'text-white/75 hover:bg-white/10'
-              }`}
-            >
-              <Code2 className="w-3.5 h-3.5" />
-              Embed HTML
-            </button>
           </div>
         </div>
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-8 space-y-5">
-        {!searchParams.get('company') && (
-          <div className="flex items-center justify-end gap-2 text-xs">
-            <span className="text-slate-ink">Agency:</span>
-            <select
-              value={targetCompanyId}
-              onChange={(e) => setTargetCompanyId(Number(e.target.value))}
-              className="px-2.5 py-1.5 bg-white border border-ink/15 rounded-lg font-medium text-ink"
-            >
-              {state.companies.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+        {!selectedCompany ? (
+          <div className="bg-white border border-ink/12 rounded-2xl p-6 sm:p-8 text-center space-y-2.5">
+            <h1 className="font-display text-xl font-semibold text-ink">
+              Agency Enquiry Link Required
+            </h1>
+            <p className="text-xs text-slate-ink max-w-md mx-auto leading-relaxed">
+              This enquiry portal is scoped to an individual travel agency by its Company ID (for example,{' '}
+              <span className="font-mono text-ink">/enquiry?company=1</span>). Please open the enquiry link shared directly by your travel agent.
+            </p>
           </div>
-        )}
-
-        {tab === 'form' ? (
+        ) : (
           <div className="bg-white border border-ink/12 rounded-2xl p-6 sm:p-8 space-y-5">
             <div>
-              <div className="text-xs font-semibold text-marigold-deep uppercase tracking-wider">
-                {selectedCompany.name}
-              </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold text-ink mt-1">
-                Plan Your Next Trip
+              <h1 className="font-display text-2xl font-semibold text-ink">
+                Plan Your Next Journey with {selectedCompany.name}
               </h1>
               <p className="text-xs text-slate-ink mt-1">
-                Share your destination and dates below to receive a custom itinerary and quote directly from our travel desk.
+                Share your destination and dates below. Your enquiry goes directly to the desk at{' '}
+                <span className="font-medium text-ink">{selectedCompany.name}</span>.
               </p>
             </div>
 
             {statusMessage && (
               <div
-                className={`p-3.5 rounded-xl border text-xs flex items-center gap-2 ${
+                className={`p-3.5 rounded-xl text-xs border flex items-start gap-2 ${
                   statusMessage.type === 'ok'
                     ? 'bg-pine/10 border-pine/25 text-pine'
                     : 'bg-red-50 border-red-200 text-red-700'
                 }`}
               >
-                {statusMessage.type === 'ok' && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                {statusMessage.type === 'ok' && (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
                 <span>{statusMessage.text}</span>
               </div>
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+              {/* Hidden spam-protection honeypot field */}
               <input
                 type="text"
                 name="website_url"
@@ -206,111 +166,82 @@ export const EnquiryFormPage: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-semibold text-ink mb-1">Full Name *</label>
+                  <label className="block font-medium text-ink mb-1">Full Name *</label>
                   <input
                     required
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="Your full name"
+                    placeholder="e.g. Rohan Sharma"
                     className="w-full min-h-[42px] px-3.5 border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-ink mb-1">Phone / WhatsApp *</label>
+                  <label className="block font-medium text-ink mb-1">Phone / WhatsApp *</label>
                   <input
                     required
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 98..."
+                    placeholder="+91 98765 43210"
                     className="w-full min-h-[42px] px-3.5 font-mono border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block font-semibold text-ink mb-1">Email Address</label>
+                  <label className="block font-medium text-ink mb-1">Email</label>
                   <input
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
+                    placeholder="rohan@example.com"
                     className="w-full min-h-[42px] px-3.5 border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-ink mb-1">Destination of Interest</label>
+                  <label className="block font-medium text-ink mb-1">Destination</label>
                   <input
                     type="text"
                     value={destination}
                     onChange={(e) => setDestination(e.target.value)}
-                    placeholder="Ladakh, Kashmir, Spiti Valley..."
+                    placeholder="e.g. Ladakh, Kashmir, Spiti Valley"
                     className="w-full min-h-[42px] px-3.5 border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-ink mb-1">
-                  Preferred Travel Dates & Group Size
-                </label>
+                <label className="block font-medium text-ink mb-1">Preferred Travel Dates</label>
                 <input
                   type="text"
                   value={travelDates}
                   onChange={(e) => setTravelDates(e.target.value)}
-                  placeholder="e.g. Second week of June · 4 Adults"
+                  placeholder="e.g. 15–21 June, 4 adults"
                   className="w-full min-h-[42px] px-3.5 border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                 />
               </div>
 
               <div>
-                <label className="block font-semibold text-ink mb-1">Message / Requirements</label>
+                <label className="block font-medium text-ink mb-1">Trip Requirements</label>
                 <textarea
                   rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  placeholder="Tell us about hotel tier, pickup city, or special requests..."
+                  placeholder="Share hotel preference, group size, pickup city, or special requests..."
                   className="w-full px-3.5 py-2.5 border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <span className="text-[11px] text-slate-ink font-mono">
-                  {selectedCompany.phone} · {selectedCompany.email}
-                </span>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-marigold hover:bg-marigold-deep text-white font-semibold"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  Send Travel Enquiry
-                </button>
-              </div>
-            </form>
-          </div>
-        ) : (
-          <div className="bg-white border border-ink/12 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-base font-semibold text-ink">
-                  WordPress / Custom HTML Embed Snippet
-                </h2>
-                <p className="text-xs text-slate-ink">
-                  Paste into any WordPress Custom HTML block for {selectedCompany.name} (company_id=
-                  {selectedCompany.id}).
-                </p>
-              </div>
               <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ink text-white text-xs font-semibold hover:bg-ink-soft"
+                type="submit"
+                className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-marigold hover:bg-marigold-deep text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Copy className="w-3.5 h-3.5" />
-                {copied ? 'Copied' : 'Copy HTML'}
+                <Send className="w-4 h-4" />
+                Send Travel Enquiry
               </button>
-            </div>
-            <pre className="p-4 rounded-xl bg-ink text-white/90 font-mono text-[11px] overflow-x-auto leading-relaxed">
-              {embedSnippet}
-            </pre>
+            </form>
           </div>
         )}
       </main>

@@ -44,7 +44,16 @@ interface CrmContextValue {
   activeRole: Role | undefined;
   userCan: (perm: PermissionKey) => boolean;
   setActiveCompany: (companyId: number) => void;
-  setActiveEmployee: (employeeId: number) => void;
+  setActiveEmployee: (
+    employeeId: number,
+    fallback?: {
+      companyId: number;
+      email: string;
+      name: string;
+      roleId: number;
+      roleName: string;
+    }
+  ) => void;
   resetDemoData: () => void;
 
   // Leads & WhatsApp
@@ -243,14 +252,71 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const setActiveEmployee = (employeeId: number) => {
+  const setActiveEmployee = (
+    employeeId: number,
+    fallback?: {
+      companyId: number;
+      email: string;
+      name: string;
+      roleId: number;
+      roleName: string;
+    }
+  ) => {
     setState((prev) => {
-      const emp = prev.employees.find((e) => e.id === employeeId);
-      if (!emp) return prev;
+      const existingEmp =
+        prev.employees.find((e) => e.id === employeeId) ??
+        (fallback
+          ? prev.employees.find(
+              (e) =>
+                e.companyId === fallback.companyId &&
+                e.email.toLowerCase() === fallback.email.toLowerCase()
+            )
+          : undefined);
+
+      if (existingEmp) {
+        return {
+          ...prev,
+          activeEmployeeId: existingEmp.id,
+          activeCompanyId: existingEmp.companyId,
+        };
+      }
+
+      if (!fallback) return prev;
+
+      const hasRole = prev.roles.some((r) => r.id === fallback.roleId);
+      const nextRoles = hasRole
+        ? prev.roles
+        : [
+            ...prev.roles,
+            {
+              id: fallback.roleId,
+              companyId: fallback.companyId,
+              name: fallback.roleName,
+              description: `${fallback.roleName} role`,
+              permissions:
+                fallback.roleName === 'Agency Admin'
+                  ? ALL_PERMISSIONS.map((p) => p.key)
+                  : (['leads.view', 'leads.manage', 'customers.manage', 'bookings.manage', 'packages.manage'] as PermissionKey[]),
+            },
+          ];
+
+      const hydratedEmp: Employee = {
+        id: employeeId,
+        companyId: fallback.companyId,
+        name: fallback.name,
+        email: fallback.email,
+        phone: '',
+        roleId: fallback.roleId,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      };
+
       return {
         ...prev,
-        activeEmployeeId: emp.id,
-        activeCompanyId: emp.companyId,
+        roles: nextRoles,
+        employees: [...prev.employees, hydratedEmp],
+        activeEmployeeId: hydratedEmp.id,
+        activeCompanyId: hydratedEmp.companyId,
       };
     });
   };

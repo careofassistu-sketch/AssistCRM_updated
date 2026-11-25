@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Send } from 'lucide-react';
+import { CheckCircle2, Code2, Copy, Link2, Send } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { formatDateTimeIN } from '../../utils/calculations';
 
@@ -8,6 +8,28 @@ export const SettingsPage: React.FC = () => {
 
   const [tab, setTab] = useState<'profile' | 'itinerary' | 'whatsapp' | 'webhook'>('profile');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const agencyLoginUrl = `${origin}/login?company=${activeCompany.id}`;
+  const agencyEnquiryUrl = `${origin}/enquiry?company=${activeCompany.id}`;
+  const embedSnippet = `<!-- ${activeCompany.name} — Client Enquiry Form Embed (Company #${activeCompany.id}) -->
+<iframe
+  src="${agencyEnquiryUrl}"
+  title="${activeCompany.name} Travel Enquiry Form"
+  style="width:100%;min-height:640px;border:0;border-radius:12px;"
+  loading="lazy"
+></iframe>`;
+
+  const copyValue = async (key: string, val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      // Ignore clipboard error
+    }
+  };
 
   // Company profile state
   const [name, setName] = useState(activeCompany.name);
@@ -244,6 +266,74 @@ export const SettingsPage: React.FC = () => {
             </button>
           </div>
         </form>
+      )}
+
+      {tab === 'profile' && (
+        <div className="bg-white border border-ink/12 rounded-xl p-5 lg:p-6 space-y-4 max-w-3xl text-xs">
+          <div className="flex items-center gap-2 font-display text-sm font-semibold text-ink">
+            <Link2 className="w-4 h-4 text-marigold-deep" />
+            <span>Your Private Agency URLs (Company ID #{activeCompany.id})</span>
+          </div>
+          <p className="text-slate-ink">
+            Share your dedicated Staff Login URL with your own team and your Website Enquiry Form URL with clients. Enquiries submitted on your link arrive directly in {activeCompany.name}&apos;s Leads Inbox.
+          </p>
+
+          <div className="space-y-3">
+            <div className="p-3 rounded-xl bg-paper border border-ink/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-ink">
+                  Dedicated Staff Login URL
+                </div>
+                <div className="font-mono text-ink truncate mt-0.5">{agencyLoginUrl}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyValue('login-url', agencyLoginUrl)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-ink/15 hover:bg-paper-warm font-semibold text-ink inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5 text-marigold-deep" />
+                {copiedKey === 'login-url' ? 'Copied' : 'Copy Login URL'}
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-paper border border-ink/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-ink">
+                  Client Website Enquiry Form URL
+                </div>
+                <div className="font-mono text-ink truncate mt-0.5">{agencyEnquiryUrl}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyValue('enquiry-url', agencyEnquiryUrl)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-ink/15 hover:bg-paper-warm font-semibold text-ink inline-flex items-center gap-1.5 shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5 text-pine" />
+                {copiedKey === 'enquiry-url' ? 'Copied' : 'Copy Enquiry URL'}
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-paper border border-ink/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider font-semibold text-slate-ink">
+                  <Code2 className="w-3.5 h-3.5 text-ink" />
+                  Website / WordPress Embed Snippet
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyValue('embed-html', embedSnippet)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-ink/15 hover:bg-paper-warm font-semibold text-ink inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedKey === 'embed-html' ? 'Copied HTML' : 'Copy HTML'}
+                </button>
+              </div>
+              <pre className="p-3 rounded-lg bg-ink text-white/90 font-mono text-[11px] overflow-x-auto leading-relaxed">
+                {embedSnippet}
+              </pre>
+            </div>
+          </div>
+        </div>
       )}
 
       {tab === 'itinerary' && (

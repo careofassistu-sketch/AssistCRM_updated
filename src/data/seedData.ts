@@ -139,6 +139,13 @@ export function createSeedState(): CrmStoreState {
       isSystem: true,
       permissions: ALL_PERMISSIONS.map((p) => p.key),
     },
+    {
+      id: 5,
+      companyId: 2,
+      name: 'Sales Executive',
+      description: 'Manages Leh & Ladakh tour enquiries, customers, bookings, and packages.',
+      permissions: ['leads.view', 'leads.manage', 'customers.manage', 'bookings.manage', 'packages.manage'],
+    },
   ];
 
   const employees: Employee[] = [
@@ -181,6 +188,16 @@ export function createSeedState(): CrmStoreState {
       roleId: 4,
       isActive: true,
       createdAt: daysAgo(92),
+    },
+    {
+      id: 5,
+      companyId: 2,
+      name: 'Sonam Angmo',
+      email: 'sonam@himalayantrails.in',
+      phone: '+91 94191 88345',
+      roleId: 5,
+      isActive: true,
+      createdAt: daysAgo(74),
     },
   ];
 

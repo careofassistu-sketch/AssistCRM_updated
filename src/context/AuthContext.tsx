@@ -18,15 +18,9 @@ export interface SuperAdminSessionUser {
   name: string;
 }
 
-export interface AgencyDirectoryAccount {
-  employeeId: number;
+export interface TenantPublicInfo {
   companyId: number;
   companyName: string;
-  name: string;
-  email: string;
-  roleId: number;
-  roleName: string;
-  passwordSet: boolean;
 }
 
 export interface AiPackageDraft {
@@ -54,17 +48,16 @@ interface AuthContextValue {
   superAdminToken: string | null;
   superAdminUser: SuperAdminSessionUser | null;
 
-  fetchAgencyAccounts: () => Promise<{
-    accounts: AgencyDirectoryAccount[];
-    envDefaultConfigured: boolean;
-  }>;
+  fetchTenantInfo: (companyId: number) => Promise<TenantPublicInfo | null>;
   loginAgency: (
     email: string,
-    password: string
+    password: string,
+    companyId?: number
   ) => Promise<{ ok: boolean; error?: string; needsClaim?: boolean; user?: AgencySessionUser }>;
   claimAgencyPassword: (
     email: string,
-    password: string
+    password: string,
+    companyId?: number
   ) => Promise<{ ok: boolean; error?: string; user?: AgencySessionUser }>;
   logoutAgency: () => Promise<void>;
 
@@ -116,21 +109,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
   const [superAdminUser, setSuperAdminUser] = useState<SuperAdminSessionUser | null>(null);
 
-  const fetchAgencyAccounts = async () => {
-    const res = await fetch('/api/auth/agency/accounts');
-    if (!res.ok) throw new Error('Unable to load agency directory.');
-    return (await res.json()) as {
-      accounts: AgencyDirectoryAccount[];
-      envDefaultConfigured: boolean;
-    };
+  const fetchTenantInfo = async (companyId: number): Promise<TenantPublicInfo | null> => {
+    try {
+      const res = await fetch(`/api/auth/agency/tenant?company=${encodeURIComponent(String(companyId))}`);
+      if (!res.ok) return null;
+      return (await res.json()) as TenantPublicInfo;
+    } catch {
+      return null;
+    }
   };
 
-  const loginAgency: AuthContextValue['loginAgency'] = async (email, password) => {
+  const loginAgency: AuthContextValue['loginAgency'] = async (email, password, companyId) => {
     try {
       const res = await fetch('/api/auth/agency/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, companyId }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -147,12 +141,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const claimAgencyPassword: AuthContextValue['claimAgencyPassword'] = async (email, password) => {
+  const claimAgencyPassword: AuthContextValue['claimAgencyPassword'] = async (
+    email,
+    password,
+    companyId
+  ) => {
     try {
       const res = await fetch('/api/auth/agency/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, companyId }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -305,7 +303,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         agencyUser,
         superAdminToken,
         superAdminUser,
-        fetchAgencyAccounts,
+        fetchTenantInfo,
         loginAgency,
         claimAgencyPassword,
         logoutAgency,

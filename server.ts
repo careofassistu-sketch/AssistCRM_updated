@@ -105,6 +105,24 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
       roleName: 'Agency Admin',
     },
   ],
+  [
+    'sonam@himalayantrails.in',
+    {
+      employeeId: 5,
+      companyId: 2,
+      companyName: 'Himalayan Trails Co.',
+      name: 'Sonam Angmo',
+      email: 'sonam@himalayantrails.in',
+      roleId: 5,
+      roleName: 'Sales Executive',
+    },
+  ],
+]);
+
+// Minimal single-tenant metadata registry (only companyId + companyName; never exposes other tenants or staff)
+const tenantRegistry = new Map<number, { companyId: number; companyName: string }>([
+  [1, { companyId: 1, companyName: 'Unique Destination' }],
+  [2, { companyId: 2, companyName: 'Himalayan Trails Co.' }],
 ]);
 
 // Server-side scrypt password hashes (in-memory store; persists across requests while server runs)
@@ -188,14 +206,28 @@ function requireScope(allowedScopes: SessionScope[]) {
   };
 }
 
+function normalizeEnvValue(val?: string): string {
+  const trimmed = (val || '').trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getEnvSuperAdminConfig() {
-  const envPass = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
-  const envEmail = (process.env.SUPER_ADMIN_EMAIL || 'superadmin@assistcrm.in').trim().toLowerCase();
+  const envPass = normalizeEnvValue(process.env.SUPER_ADMIN_PASSWORD);
+  const envEmail = (
+    normalizeEnvValue(process.env.SUPER_ADMIN_EMAIL) || 'superadmin@assistcrm.in'
+  ).toLowerCase();
   return { envPass, envEmail, configured: envPass.length > 0 };
 }
 
 function getEnvAgencyDefaultPassword(): string {
-  return (process.env.AGENCY_DEFAULT_PASSWORD || '').trim();
+  return normalizeEnvValue(process.env.AGENCY_DEFAULT_PASSWORD);
 }
 
 function isUsableSecret(val?: string): boolean {
@@ -642,24 +674,39 @@ async function startServer() {
     }
   );
 
-  // ---------------- AGENCY STAFF AUTH ROUTES (/login) ----------------
+  // ---------------- AGENCY STAFF AUTH ROUTES (/login?company=<id>) ----------------
 
-  app.get('/api/auth/agency/accounts', (_req: Request, res: Response) => {
-    const hasEnvDefault = getEnvAgencyDefaultPassword().length > 0;
-    const accounts = Array.from(staffDirectory.values()).map((entry) => ({
-      ...entry,
-      passwordSet: hasEnvDefault || agencyPasswordHashes.has(entry.email),
-    }));
-    res.json({ accounts, envDefaultConfigured: hasEnvDefault });
+  // Returns ONLY the single requested company's public name — never lists other companies or staff accounts
+  app.get('/api/auth/agency/tenant', (req: Request, res: Response) => {
+    const companyId = Number(req.query.company);
+    if (!Number.isInteger(companyId) || companyId <= 0) {
+      res.status(400).json({ error: 'A valid company ID is required.' });
+      return;
+    }
+    const tenant = tenantRegistry.get(companyId);
+    if (!tenant) {
+      res.status(404).json({ error: 'Company portal not found.' });
+      return;
+    }
+    res.json({ companyId: tenant.companyId, companyName: tenant.companyName });
   });
 
   app.post('/api/auth/agency/claim', (req: Request, res: Response) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+    const requestedCompanyId =
+      req.body?.companyId !== undefined && req.body?.companyId !== null
+        ? Number(req.body.companyId)
+        : undefined;
     const entry = staffDirectory.get(email);
 
-    if (!entry) {
-      res.status(404).json({ error: 'Agency staff account not found for this email.' });
+    if (
+      !entry ||
+      (requestedCompanyId !== undefined &&
+        Number.isFinite(requestedCompanyId) &&
+        entry.companyId !== requestedCompanyId)
+    ) {
+      res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
     if (getEnvAgencyDefaultPassword().length > 0 || agencyPasswordHashes.has(email)) {
@@ -699,14 +746,23 @@ async function startServer() {
   app.post('/api/auth/agency/login', (req: Request, res: Response) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
+    const requestedCompanyId =
+      req.body?.companyId !== undefined && req.body?.companyId !== null
+        ? Number(req.body.companyId)
+        : undefined;
     if (!email || !password) {
       res.status(400).json({ error: 'Work email and password are required.' });
       return;
     }
 
     const entry = staffDirectory.get(email);
-    if (!entry) {
-      res.status(401).json({ error: 'Invalid agency credentials.' });
+    if (
+      !entry ||
+      (requestedCompanyId !== undefined &&
+        Number.isFinite(requestedCompanyId) &&
+        entry.companyId !== requestedCompanyId)
+    ) {
+      res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
 
@@ -720,14 +776,14 @@ async function startServer() {
       ok = timingSafeStringCompare(password, envDefault);
     } else {
       res.status(400).json({
-        error: 'This account has not set a password yet. Use first-time password setup below.',
+        error: 'First-time sign-in: confirm a password (min 6 characters) to activate your account.',
         needsClaim: true,
       });
       return;
     }
 
     if (!ok) {
-      res.status(401).json({ error: 'Invalid agency credentials.' });
+      res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
 
@@ -790,6 +846,8 @@ async function startServer() {
         res.status(403).json({ error: 'Cannot modify a staff account belonging to another agency.' });
         return;
       }
+
+      tenantRegistry.set(companyId, { companyId, companyName });
 
       staffDirectory.set(email, {
         employeeId,

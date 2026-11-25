@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Download, Plus, Server, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Copy, Download, Plus, Server, X } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { useAuth } from '../../context/AuthContext';
 import { MarketplaceTier } from '../../types/crm';
@@ -8,10 +8,47 @@ export const SuperAdminPage: React.FC = () => {
   const { state, updateCompanySettings, createCompany } = useCrm();
   const { registerStaffCredential, superAdminToken } = useAuth();
 
+  // Keep server auth directory synchronized with all provisioned tenant companies & staff
+  useEffect(() => {
+    if (!superAdminToken) return;
+    state.employees.forEach((emp) => {
+      const comp = state.companies.find((c) => c.id === emp.companyId);
+      const role = state.roles.find((r) => r.id === emp.roleId);
+      if (!comp) return;
+      void registerStaffCredential({
+        email: emp.email,
+        name: emp.name,
+        employeeId: emp.id,
+        companyId: comp.id,
+        companyName: comp.name,
+        roleId: emp.roleId,
+        roleName: role?.name ?? 'Staff',
+        portal: 'super_admin',
+      });
+    });
+  }, [superAdminToken, state.companies, state.employees, state.roles, registerStaffCredential]);
+
   const [modalOpen, setModalOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [lastProvisioned, setLastProvisioned] = useState<{
+    id: number;
+    name: string;
+    email: string;
+  } | null>(null);
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const copyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+    } catch {
+      // Ignore clipboard failures in restricted frames
+    }
+  };
 
   const handleDownloadBundle = async () => {
     if (!superAdminToken) return;
@@ -87,10 +124,10 @@ export const SuperAdminPage: React.FC = () => {
       portal: 'super_admin',
     });
 
+    setLastProvisioned({ id: created.id, name: created.name, email: created.email });
     setNotice(
-      `Tenant "${created.name}" provisioned. Its Agency Admin (${created.email}) can now sign in at /login.`
+      `Tenant "${created.name}" provisioned (#${created.id}). Share the dedicated Login URL and Client Enquiry URL below.`
     );
-    setTimeout(() => setNotice(null), 6000);
     setModalOpen(false);
     setForm({
       name: '',
@@ -179,9 +216,75 @@ export const SuperAdminPage: React.FC = () => {
       </div>
 
       {notice && (
-        <div className="p-3.5 rounded-xl bg-pine/10 border border-pine/25 text-xs text-pine flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{notice}</span>
+        <div className="p-4 rounded-xl bg-pine/10 border border-pine/25 text-xs text-pine space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNotice(null);
+                setLastProvisioned(null);
+              }}
+              className="p-1 rounded hover:bg-pine/10"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {lastProvisioned && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1 text-ink">
+              <div className="bg-white border border-pine/20 rounded-lg p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-ink font-semibold">
+                    Agent Login URL ({lastProvisioned.email})
+                  </div>
+                  <div className="font-mono text-[11px] truncate">
+                    {origin}/login?company={lastProvisioned.id}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(
+                      `new-login-${lastProvisioned.id}`,
+                      `${origin}/login?company=${lastProvisioned.id}`
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-md border border-ink/15 hover:bg-paper text-[11px] font-medium shrink-0 inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedKey === `new-login-${lastProvisioned.id}` ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <div className="bg-white border border-pine/20 rounded-lg p-2.5 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-ink font-semibold">
+                    Client Website Enquiry Form URL
+                  </div>
+                  <div className="font-mono text-[11px] truncate">
+                    {origin}/enquiry?company={lastProvisioned.id}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(
+                      `new-enq-${lastProvisioned.id}`,
+                      `${origin}/enquiry?company=${lastProvisioned.id}`
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-md border border-ink/15 hover:bg-paper text-[11px] font-medium shrink-0 inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" />
+                  {copiedKey === `new-enq-${lastProvisioned.id}` ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -189,7 +292,7 @@ export const SuperAdminPage: React.FC = () => {
         <table className="w-full text-left border-collapse min-w-[820px] text-xs">
           <thead>
             <tr className="border-b border-ink/10 bg-paper/60 text-[11px] uppercase tracking-wider text-slate-ink">
-              <th className="py-3 px-4 font-semibold">Tenant Company</th>
+              <th className="py-3 px-4 font-semibold">Tenant Company & Shareable URLs</th>
               <th className="py-3 px-4 font-semibold">Status</th>
               <th className="py-3 px-4 font-semibold">Marketplace Opt-In</th>
               <th className="py-3 px-4 font-semibold">Marketplace Tier</th>
@@ -201,6 +304,8 @@ export const SuperAdminPage: React.FC = () => {
             {state.companies.map((comp) => {
               const pkgCount = state.packages.filter((p) => p.companyId === comp.id).length;
               const staffCount = state.employees.filter((e) => e.companyId === comp.id).length;
+              const loginUrl = `${origin}/login?company=${comp.id}`;
+              const enquiryUrl = `${origin}/enquiry?company=${comp.id}`;
               return (
                 <tr key={comp.id} className="hover:bg-paper/40">
                   <td className="py-3.5 px-4">
@@ -209,6 +314,30 @@ export const SuperAdminPage: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-slate-ink font-mono mt-0.5">
                       {comp.email} · {staffCount} staff · {pkgCount} packages
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 mt-2">
+                      <button
+                        type="button"
+                        onClick={() => copyText(`login-${comp.id}`, loginUrl)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-ink/15 bg-paper/60 hover:bg-paper text-[11px] font-mono text-ink"
+                        title={loginUrl}
+                      >
+                        <Copy className="w-3 h-3 text-marigold-deep" />
+                        {copiedKey === `login-${comp.id}`
+                          ? 'Copied Login URL'
+                          : `Login: /login?company=${comp.id}`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyText(`enq-${comp.id}`, enquiryUrl)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-ink/15 bg-paper/60 hover:bg-paper text-[11px] font-mono text-ink"
+                        title={enquiryUrl}
+                      >
+                        <Copy className="w-3 h-3 text-pine" />
+                        {copiedKey === `enq-${comp.id}`
+                          ? 'Copied Enquiry URL'
+                          : `Enquiry: /enquiry?company=${comp.id}`}
+                      </button>
                     </div>
                   </td>
                   <td className="py-3.5 px-4">
