@@ -272,27 +272,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!agencyToken) {
       return { ok: false, error: 'Please sign in to your Agency CRM account first.' };
     }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 55000);
     try {
       const res = await fetch('/api/ai/generate-package', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${agencyToken}`,
         },
         body: JSON.stringify(input),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          // Non-JSON response (e.g., reverse proxy 502/504/404 HTML page)
+        }
+      }
       if (!res.ok) {
-        return { ok: false, error: data.error || 'AI generation failed.' };
+        if (typeof data.error === 'string' && data.error.trim()) {
+          return { ok: false, error: data.error };
+        }
+        if (res.status === 401) {
+          return { ok: false, error: 'Your agency session expired. Please sign in again.' };
+        }
+        if (res.status === 404) {
+          return {
+            ok: false,
+            error:
+              'AI endpoint (/api/ai/generate-package) returned 404. Ensure the Node.js server (server.ts) is running.',
+          };
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          return {
+            ok: false,
+            error: `AI request timed out or the server was restarting (HTTP ${res.status}). Please try again.`,
+          };
+        }
+        return { ok: false, error: `AI generation failed (HTTP ${res.status}).` };
+      }
+      if (!data.draft) {
+        return { ok: false, error: 'AI server returned an incomplete response. Please try again.' };
       }
       return {
         ok: true,
-        provider: data.provider,
-        model: data.model,
+        provider: typeof data.provider === 'string' ? data.provider : undefined,
+        model: typeof data.model === 'string' ? data.model : undefined,
         draft: data.draft as AiPackageDraft,
       };
-    } catch {
-      return { ok: false, error: 'Network error contacting AI package generator.' };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return { ok: false, error: 'AI package generation timed out. Please try a shorter prompt or retry.' };
+      }
+      return {
+        ok: false,
+        error:
+          'Unable to reach the AI package generator (/api/ai/generate-package). Verify the Node.js server is running.',
+      };
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 

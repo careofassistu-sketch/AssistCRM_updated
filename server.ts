@@ -5,7 +5,7 @@ import http from 'http';
 import path from 'path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import JSZip from 'jszip';
 
 function resolvePort(): number {
@@ -366,11 +366,34 @@ function getEnvAgencyDefaultPassword(): string {
 }
 
 function isUsableSecret(val?: string): boolean {
-  if (!val) return false;
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  if (trimmed === 'MY_GEMINI_API_KEY' || trimmed === 'MY_OPENAI_API_KEY') return false;
+  const cleaned = normalizeEnvValue(val);
+  if (!cleaned) return false;
+  if (cleaned === 'MY_GEMINI_API_KEY' || cleaned === 'MY_OPENAI_API_KEY') return false;
   return true;
+}
+
+function parseJsonLoose(raw: string): Record<string, unknown> {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  return JSON.parse(candidate) as Record<string, unknown>;
+}
+
+async function runWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isPermanent =
+        /400|401|403|404|API_KEY_INVALID|PERMISSION_DENIED|invalid_api_key/i.test(msg);
+      if (isPermanent || attempt >= maxAttempts) break;
+      await new Promise((r) => setTimeout(r, 800 * attempt));
+    }
+  }
+  throw lastErr;
 }
 
 const VALID_ARTWORKS = new Set(['ladakh', 'kashmir', 'spiti', 'himachal', 'kerala', 'rajasthan']);
@@ -413,115 +436,152 @@ Given a brief prompt from an agency staff member, produce a realistic, commercia
     .filter(Boolean)
     .join('\n');
 
-  // Option 1: OpenAI GPT (matches user's Stage 3.5 OpenAI integration when OPENAI_API_KEY is configured)
-  if (isUsableSecret(process.env.OPENAI_API_KEY)) {
-    const model = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${process.env.OPENAI_API_KEY!.trim()}`,
-      },
-      body: JSON.stringify({
-        model,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemInstruction },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
+  const openaiKey = normalizeEnvValue(process.env.OPENAI_API_KEY);
+  const geminiKey = normalizeEnvValue(process.env.GEMINI_API_KEY);
+  const hasOpenAI = isUsableSecret(openaiKey);
+  const hasGemini = isUsableSecret(geminiKey);
+  const errors: string[] = [];
 
-    if (!response.ok) {
-      throw new Error(`OpenAI request failed with status ${response.status}. Verify OPENAI_API_KEY and OPENAI_MODEL.`);
+  // Option 1: OpenAI GPT (when OPENAI_API_KEY is configured)
+  if (hasOpenAI) {
+    try {
+      const model = normalizeEnvValue(process.env.OPENAI_MODEL) || 'gpt-4o-mini';
+      const result = await runWithRetry(async () => {
+        const response = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          signal: AbortSignal.timeout(25000),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${openaiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: systemInstruction },
+              { role: 'user', content: userPrompt },
+            ],
+          }),
+        });
+
+        if (!response.ok) {
+          let detail = `status ${response.status}`;
+          try {
+            const errJson = (await response.json()) as { error?: { message?: string } };
+            if (errJson?.error?.message) detail = `${response.status}: ${errJson.error.message}`;
+          } catch {
+            // Ignore non-JSON error body
+          }
+          throw new Error(`OpenAI request failed (${detail})`);
+        }
+
+        const data = (await response.json()) as {
+          choices?: { message?: { content?: string } }[];
+        };
+        const raw = data.choices?.[0]?.message?.content;
+        if (!raw) throw new Error('OpenAI returned an empty response.');
+        const parsed = parseJsonLoose(raw);
+        return { provider: 'OpenAI GPT', model, draft: normalizeDraft(parsed, durationDaysHint) };
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'OpenAI request failed.';
+      console.warn('[AI Package Generator] OpenAI failed, checking Gemini fallback:', msg);
+      errors.push(msg);
     }
-
-    const data = (await response.json()) as {
-      choices?: { message?: { content?: string } }[];
-    };
-    const raw = data.choices?.[0]?.message?.content;
-    if (!raw) throw new Error('OpenAI returned an empty response.');
-    const parsed = JSON.parse(raw);
-    return { provider: 'OpenAI GPT', model, draft: normalizeDraft(parsed, durationDaysHint) };
   }
 
-  // Option 2: Gemini via @google/genai (server-side, works out-of-the-box with GEMINI_API_KEY in AI Studio)
-  if (isUsableSecret(process.env.GEMINI_API_KEY)) {
-    const model = 'gemini-4-hydrogen';
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY!.trim(),
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
+  // Option 2: Gemini via @google/genai (server-side; fast low-latency structured JSON via ThinkingLevel.LOW)
+  if (hasGemini) {
+    try {
+      const model = 'gemini-4-hydrogen';
+      const ai = new GoogleGenAI({
+        apiKey: geminiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
         },
-      },
-    });
+      });
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: userPrompt,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            name: { type: Type.STRING },
-            destination: { type: Type.STRING },
-            durationDays: { type: Type.INTEGER },
-            durationNights: { type: Type.INTEGER },
-            summary: { type: Type.STRING },
-            artwork: { type: Type.STRING },
-            publicPriceAdult: { type: Type.INTEGER },
-            publicPriceChild: { type: Type.INTEGER },
-            inclusions: { type: Type.STRING },
-            exclusions: { type: Type.STRING },
-            terms: { type: Type.STRING },
-            paymentPolicy: { type: Type.STRING },
-            templateName: { type: Type.STRING },
-            templateSummary: { type: Type.STRING },
-            days: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  dayNumber: { type: Type.INTEGER },
-                  title: { type: Type.STRING },
-                  description: { type: Type.STRING },
+      const result = await runWithRetry(async () => {
+        const response = await ai.models.generateContent({
+          model,
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                destination: { type: Type.STRING },
+                durationDays: { type: Type.INTEGER },
+                durationNights: { type: Type.INTEGER },
+                summary: { type: Type.STRING },
+                artwork: { type: Type.STRING },
+                publicPriceAdult: { type: Type.INTEGER },
+                publicPriceChild: { type: Type.INTEGER },
+                inclusions: { type: Type.STRING },
+                exclusions: { type: Type.STRING },
+                terms: { type: Type.STRING },
+                paymentPolicy: { type: Type.STRING },
+                templateName: { type: Type.STRING },
+                templateSummary: { type: Type.STRING },
+                days: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      dayNumber: { type: Type.INTEGER },
+                      title: { type: Type.STRING },
+                      description: { type: Type.STRING },
+                    },
+                    required: ['dayNumber', 'title', 'description'],
+                  },
                 },
-                required: ['dayNumber', 'title', 'description'],
               },
+              required: [
+                'name',
+                'destination',
+                'durationDays',
+                'durationNights',
+                'summary',
+                'artwork',
+                'publicPriceAdult',
+                'publicPriceChild',
+                'inclusions',
+                'exclusions',
+                'terms',
+                'paymentPolicy',
+                'templateName',
+                'templateSummary',
+                'days',
+              ],
             },
           },
-          required: [
-            'name',
-            'destination',
-            'durationDays',
-            'durationNights',
-            'summary',
-            'artwork',
-            'publicPriceAdult',
-            'publicPriceChild',
-            'inclusions',
-            'exclusions',
-            'terms',
-            'paymentPolicy',
-            'templateName',
-            'templateSummary',
-            'days',
-          ],
-        },
-      },
-    });
+        });
 
-    const raw = (response.text ?? '').trim();
-    if (!raw) throw new Error('AI model returned an empty response.');
-    const parsed = JSON.parse(raw);
-    return { provider: 'Gemini AI', model, draft: normalizeDraft(parsed, durationDaysHint) };
+        const raw = (response.text ?? '').trim();
+        if (!raw) throw new Error('Gemini returned an empty response.');
+        const parsed = parseJsonLoose(raw);
+        return { provider: 'Gemini AI', model, draft: normalizeDraft(parsed, durationDaysHint) };
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gemini request failed.';
+      console.warn('[AI Package Generator] Gemini failed:', msg);
+      errors.push(`Gemini error: ${msg}`);
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new Error(errors.join(' | '));
   }
 
   throw new Error(
-    'No AI API key is configured on the server. Set GEMINI_API_KEY or OPENAI_API_KEY in Settings -> Secrets.'
+    'No AI API key is configured on the server. Set GEMINI_API_KEY or OPENAI_API_KEY in Settings -> Secrets (or your server .env).'
   );
 }
 
@@ -576,6 +636,7 @@ const ALLOWLISTED_ROOT_FILES = [
   'vite.config.ts',
   'index.html',
   'server.ts',
+  'server.js',
   '.env.example',
   '.gitignore',
   'Dockerfile',
@@ -583,6 +644,7 @@ const ALLOWLISTED_ROOT_FILES = [
   'ecosystem.config.cjs',
   'nginx.conf.example',
   'DEPLOYMENT.md',
+  'HOSTINGER_DEPLOYMENT.md',
   'database/schema.sql',
 ];
 
