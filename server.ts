@@ -17,6 +17,10 @@ function resolvePort(): number {
   return Number(process.env.PORT) || 3000;
 }
 
+const ROOT_DIR = path.resolve(process.cwd());
+const AUTH_STORE_DIR = path.join(ROOT_DIR, 'data');
+const AUTH_STORE_PATH = path.join(AUTH_STORE_DIR, 'auth-store.json');
+
 const PORT = resolvePort();
 const IS_PROD = process.env.NODE_ENV === 'production';
 
@@ -54,11 +58,16 @@ interface StaffDirectoryEntry {
   roleName: string;
 }
 
+function staffKey(companyId: number, email: string): string {
+  return `${companyId}:${email.trim().toLowerCase()}`;
+}
+
 // Seeded agency staff directory matching initial CRM seedData.ts
+// Keyed by `${companyId}:${email}` for strict tenant isolation (even if two test companies share an email)
 // Passwords are NEVER hardcoded; users claim a password via scrypt on first sign-in or via AGENCY_DEFAULT_PASSWORD env
 const staffDirectory = new Map<string, StaffDirectoryEntry>([
   [
-    'raghav@uniquedestination.in',
+    staffKey(1, 'raghav@uniquedestination.in'),
     {
       employeeId: 1,
       companyId: 1,
@@ -70,7 +79,7 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
     },
   ],
   [
-    'meera@uniquedestination.in',
+    staffKey(1, 'meera@uniquedestination.in'),
     {
       employeeId: 2,
       companyId: 1,
@@ -82,7 +91,7 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
     },
   ],
   [
-    'vikram@uniquedestination.in',
+    staffKey(1, 'vikram@uniquedestination.in'),
     {
       employeeId: 3,
       companyId: 1,
@@ -94,7 +103,7 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
     },
   ],
   [
-    'tenzin@himalayantrails.in',
+    staffKey(2, 'tenzin@himalayantrails.in'),
     {
       employeeId: 4,
       companyId: 2,
@@ -106,7 +115,7 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
     },
   ],
   [
-    'sonam@himalayantrails.in',
+    staffKey(2, 'sonam@himalayantrails.in'),
     {
       employeeId: 5,
       companyId: 2,
@@ -125,10 +134,136 @@ const tenantRegistry = new Map<number, { companyId: number; companyName: string 
   [2, { companyId: 2, companyName: 'Himalayan Trails Co.' }],
 ]);
 
-// Server-side scrypt password hashes (in-memory store; persists across requests while server runs)
+// Server-side scrypt password hashes keyed by `${companyId}:${email}`
 const agencyPasswordHashes = new Map<string, StoredPassword>();
 let superAdminAccount: { email: string; name: string; passwordHash: StoredPassword } | null = null;
 const revokedJtis = new Set<string>();
+
+interface PersistedAuthStore {
+  version: 1;
+  tenants: { companyId: number; companyName: string }[];
+  staff: StaffDirectoryEntry[];
+  agencyPasswordHashes: Record<string, StoredPassword>;
+  superAdminAccount: { email: string; name: string; passwordHash: StoredPassword } | null;
+}
+
+function isValidStoredPassword(val: unknown): val is StoredPassword {
+  return (
+    Boolean(val) &&
+    typeof val === 'object' &&
+    typeof (val as StoredPassword).salt === 'string' &&
+    typeof (val as StoredPassword).hash === 'string' &&
+    (val as StoredPassword).salt.length > 0 &&
+    (val as StoredPassword).hash.length > 0
+  );
+}
+
+function loadAuthStore(): void {
+  try {
+    if (!fs.existsSync(AUTH_STORE_PATH)) return;
+    const raw = fs.readFileSync(AUTH_STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedAuthStore>;
+    if (!parsed || typeof parsed !== 'object') return;
+
+    if (Array.isArray(parsed.tenants)) {
+      for (const t of parsed.tenants) {
+        if (t && Number.isInteger(t.companyId) && t.companyId > 0 && typeof t.companyName === 'string') {
+          tenantRegistry.set(t.companyId, { companyId: t.companyId, companyName: t.companyName });
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.staff)) {
+      for (const s of parsed.staff) {
+        if (
+          s &&
+          Number.isInteger(s.companyId) &&
+          s.companyId > 0 &&
+          typeof s.email === 'string' &&
+          s.email.includes('@') &&
+          typeof s.name === 'string'
+        ) {
+          const email = s.email.trim().toLowerCase();
+          staffDirectory.set(staffKey(s.companyId, email), {
+            employeeId: Number(s.employeeId) || 1,
+            companyId: s.companyId,
+            companyName: String(s.companyName || tenantRegistry.get(s.companyId)?.companyName || 'Agency'),
+            name: s.name,
+            email,
+            roleId: Number(s.roleId) || 1,
+            roleName: String(s.roleName || 'Staff'),
+          });
+        }
+      }
+    }
+
+    if (parsed.agencyPasswordHashes && typeof parsed.agencyPasswordHashes === 'object') {
+      for (const [k, v] of Object.entries(parsed.agencyPasswordHashes)) {
+        if (k.includes(':') && isValidStoredPassword(v)) {
+          agencyPasswordHashes.set(k, { salt: v.salt, hash: v.hash });
+        }
+      }
+    }
+
+    if (
+      parsed.superAdminAccount &&
+      typeof parsed.superAdminAccount.email === 'string' &&
+      isValidStoredPassword(parsed.superAdminAccount.passwordHash)
+    ) {
+      superAdminAccount = {
+        email: parsed.superAdminAccount.email.trim().toLowerCase(),
+        name: String(parsed.superAdminAccount.name || 'Platform Super Admin'),
+        passwordHash: {
+          salt: parsed.superAdminAccount.passwordHash.salt,
+          hash: parsed.superAdminAccount.passwordHash.hash,
+        },
+      };
+    }
+  } catch (err) {
+    console.warn('Could not load persisted auth store; using defaults:', err);
+  }
+}
+
+function persistAuthStore(): void {
+  try {
+    if (!fs.existsSync(AUTH_STORE_DIR)) {
+      fs.mkdirSync(AUTH_STORE_DIR, { recursive: true, mode: 0o700 });
+    }
+    const payload: PersistedAuthStore = {
+      version: 1,
+      tenants: Array.from(tenantRegistry.values()),
+      staff: Array.from(staffDirectory.values()),
+      agencyPasswordHashes: Object.fromEntries(agencyPasswordHashes.entries()),
+      superAdminAccount,
+    };
+    const tmpPath = `${AUTH_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, AUTH_STORE_PATH);
+  } catch (err) {
+    console.warn('Could not persist auth store:', err);
+  }
+}
+
+function findStaffByScope(email: string, requestedCompanyId?: number): StaffDirectoryEntry[] {
+  const normalized = email.trim().toLowerCase();
+  if (
+    requestedCompanyId !== undefined &&
+    Number.isInteger(requestedCompanyId) &&
+    requestedCompanyId > 0
+  ) {
+    const exact = staffDirectory.get(staffKey(requestedCompanyId, normalized));
+    return exact ? [exact] : [];
+  }
+  const matches: StaffDirectoryEntry[] = [];
+  for (const entry of staffDirectory.values()) {
+    if (entry.email === normalized) {
+      matches.push(entry);
+    }
+  }
+  return matches;
+}
+
+loadAuthStore();
 
 function hashPassword(password: string): StoredPassword {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -435,8 +570,6 @@ function normalizeDraft(raw: Record<string, unknown>, durationHint?: number) {
   };
 }
 
-const ROOT_DIR = path.resolve(process.cwd());
-
 const ALLOWLISTED_ROOT_FILES = [
   'package.json',
   'tsconfig.json',
@@ -450,6 +583,7 @@ const ALLOWLISTED_ROOT_FILES = [
   'ecosystem.config.cjs',
   'nginx.conf.example',
   'DEPLOYMENT.md',
+  'database/schema.sql',
 ];
 
 const ALLOWLISTED_ICONS = new Set([
@@ -572,6 +706,7 @@ async function startServer() {
       name: name || 'Platform Super Admin',
       passwordHash: hashPassword(password),
     };
+    persistAuthStore();
 
     const token = signToken({
       scope: 'super_admin',
@@ -670,6 +805,7 @@ async function startServer() {
       }
 
       superAdminAccount.passwordHash = hashPassword(newPassword);
+      persistAuthStore();
       res.json({ ok: true });
     }
   );
@@ -698,18 +834,23 @@ async function startServer() {
       req.body?.companyId !== undefined && req.body?.companyId !== null
         ? Number(req.body.companyId)
         : undefined;
-    const entry = staffDirectory.get(email);
+    const matches = findStaffByScope(email, requestedCompanyId);
 
-    if (
-      !entry ||
-      (requestedCompanyId !== undefined &&
-        Number.isFinite(requestedCompanyId) &&
-        entry.companyId !== requestedCompanyId)
-    ) {
+    if (matches.length === 0) {
       res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
-    if (getEnvAgencyDefaultPassword().length > 0 || agencyPasswordHashes.has(email)) {
+    if (matches.length > 1) {
+      res.status(400).json({
+        error:
+          'This email is registered under multiple companies. Please sign in using your company login URL (/login?company=ID).',
+      });
+      return;
+    }
+    const entry = matches[0];
+    const key = staffKey(entry.companyId, entry.email);
+
+    if (getEnvAgencyDefaultPassword().length > 0 || agencyPasswordHashes.has(key)) {
       res.status(409).json({ error: 'Password is already set for this account. Please sign in.' });
       return;
     }
@@ -718,7 +859,8 @@ async function startServer() {
       return;
     }
 
-    agencyPasswordHashes.set(email, hashPassword(password));
+    agencyPasswordHashes.set(key, hashPassword(password));
+    persistAuthStore();
     const token = signToken({
       scope: 'agency',
       email: entry.email,
@@ -755,58 +897,85 @@ async function startServer() {
       return;
     }
 
-    const entry = staffDirectory.get(email);
-    if (
-      !entry ||
-      (requestedCompanyId !== undefined &&
-        Number.isFinite(requestedCompanyId) &&
-        entry.companyId !== requestedCompanyId)
-    ) {
+    const matches = findStaffByScope(email, requestedCompanyId);
+    if (matches.length === 0) {
       res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
 
     const envDefault = getEnvAgencyDefaultPassword();
-    const storedHash = agencyPasswordHashes.get(email);
 
-    let ok = false;
-    if (storedHash) {
-      ok = verifyPassword(password, storedHash);
-    } else if (envDefault.length > 0) {
-      ok = timingSafeStringCompare(password, envDefault);
+    const verifyEntry = (candidate: StaffDirectoryEntry): 'ok' | 'needs_claim' | 'wrong' => {
+      const storedHash = agencyPasswordHashes.get(staffKey(candidate.companyId, candidate.email));
+      if (storedHash) {
+        return verifyPassword(password, storedHash) ? 'ok' : 'wrong';
+      }
+      if (envDefault.length > 0) {
+        return timingSafeStringCompare(password, envDefault) ? 'ok' : 'wrong';
+      }
+      return 'needs_claim';
+    };
+
+    let matchedEntry: StaffDirectoryEntry | null = null;
+    if (matches.length === 1) {
+      const status = verifyEntry(matches[0]);
+      if (status === 'needs_claim') {
+        res.status(400).json({
+          error: 'First-time sign-in: confirm a password (min 6 characters) to activate your account.',
+          needsClaim: true,
+        });
+        return;
+      }
+      if (status === 'ok') {
+        matchedEntry = matches[0];
+      }
     } else {
-      res.status(400).json({
-        error: 'First-time sign-in: confirm a password (min 6 characters) to activate your account.',
-        needsClaim: true,
-      });
-      return;
+      const authenticated = matches.filter((m) => verifyEntry(m) === 'ok');
+      if (authenticated.length === 1) {
+        matchedEntry = authenticated[0];
+      } else if (authenticated.length > 1) {
+        res.status(400).json({
+          error:
+            'This email belongs to multiple companies. Please sign in using your company login URL (/login?company=ID).',
+        });
+        return;
+      } else {
+        const unclaimed = matches.filter((m) => verifyEntry(m) === 'needs_claim');
+        if (unclaimed.length > 0) {
+          res.status(400).json({
+            error:
+              'This email belongs to multiple companies. Open your dedicated company login URL (/login?company=ID) to activate or sign in.',
+          });
+          return;
+        }
+      }
     }
 
-    if (!ok) {
+    if (!matchedEntry) {
       res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
     }
 
     const token = signToken({
       scope: 'agency',
-      email: entry.email,
-      name: entry.name,
-      employeeId: entry.employeeId,
-      companyId: entry.companyId,
-      roleId: entry.roleId,
+      email: matchedEntry.email,
+      name: matchedEntry.name,
+      employeeId: matchedEntry.employeeId,
+      companyId: matchedEntry.companyId,
+      roleId: matchedEntry.roleId,
     });
 
     res.json({
       token,
       user: {
         scope: 'agency' as const,
-        email: entry.email,
-        name: entry.name,
-        employeeId: entry.employeeId,
-        companyId: entry.companyId,
-        roleId: entry.roleId,
-        roleName: entry.roleName,
-        companyName: entry.companyName,
+        email: matchedEntry.email,
+        name: matchedEntry.name,
+        employeeId: matchedEntry.employeeId,
+        companyId: matchedEntry.companyId,
+        roleId: matchedEntry.roleId,
+        roleName: matchedEntry.roleName,
+        companyName: matchedEntry.companyName,
       },
     });
   });
@@ -829,7 +998,9 @@ async function startServer() {
       const roleName = String(req.body?.roleName || 'Staff').trim();
 
       if (req.session?.scope === 'agency') {
-        const caller = staffDirectory.get(req.session.email);
+        const caller = staffDirectory.get(
+          staffKey(Number(req.session.companyId), req.session.email)
+        );
         if (!caller || caller.roleName !== 'Agency Admin') {
           res.status(403).json({ error: 'Only Agency Admins can manage staff credentials.' });
           return;
@@ -841,15 +1012,16 @@ async function startServer() {
         return;
       }
 
-      const existing = staffDirectory.get(email);
-      if (req.session?.scope === 'agency' && existing && existing.companyId !== companyId) {
-        res.status(403).json({ error: 'Cannot modify a staff account belonging to another agency.' });
+      if (password.length > 0 && password.length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters.' });
         return;
       }
 
+      const key = staffKey(companyId, email);
+
       tenantRegistry.set(companyId, { companyId, companyName });
 
-      staffDirectory.set(email, {
+      staffDirectory.set(key, {
         employeeId,
         companyId,
         companyName,
@@ -860,10 +1032,12 @@ async function startServer() {
       });
 
       if (password.length >= 6) {
-        agencyPasswordHashes.set(email, hashPassword(password));
+        agencyPasswordHashes.set(key, hashPassword(password));
       }
 
-      res.json({ ok: true, email, passwordSet: agencyPasswordHashes.has(email) });
+      persistAuthStore();
+
+      res.json({ ok: true, companyId, email, passwordSet: agencyPasswordHashes.has(key) });
     }
   );
 

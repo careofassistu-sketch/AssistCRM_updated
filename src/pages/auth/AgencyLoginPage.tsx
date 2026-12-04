@@ -28,6 +28,7 @@ export const AgencyLoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [claimMode, setClaimMode] = useState(false);
   const [error, setError] = useState('');
+  const [infoMessage, setInfoMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -76,6 +77,7 @@ export const AgencyLoginPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfoMessage('');
 
     if (scopedCompanyId && tenantNotFound) {
       setError('Invalid company login URL. Please check the link shared by your administrator.');
@@ -107,6 +109,10 @@ export const AgencyLoginPage: React.FC = () => {
       if ('needsClaim' in result && result.needsClaim) {
         setClaimMode(true);
         setConfirmPassword('');
+        setInfoMessage(
+          'First-time sign-in: confirm your new password below (min 6 characters) to activate this account.'
+        );
+        return;
       }
       setError(result.error || 'Invalid credentials.');
       return;
@@ -114,6 +120,7 @@ export const AgencyLoginPage: React.FC = () => {
 
     setActiveEmployee(result.user.employeeId, {
       companyId: result.user.companyId,
+      companyName: result.user.companyName,
       email: result.user.email,
       name: result.user.name,
       roleId: result.user.roleId,
@@ -215,6 +222,12 @@ export const AgencyLoginPage: React.FC = () => {
               onSubmit={handleSubmit}
               className="bg-white border border-ink/12 rounded-2xl p-6 space-y-4 text-xs"
             >
+              {infoMessage && (
+                <div className="p-3 rounded-lg bg-marigold/10 border border-marigold/30 text-ink">
+                  {infoMessage}
+                </div>
+              )}
+
               {error && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
                   {error}
@@ -230,7 +243,10 @@ export const AgencyLoginPage: React.FC = () => {
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
-                    if (claimMode) setClaimMode(false);
+                    if (claimMode) {
+                      setClaimMode(false);
+                      setInfoMessage('');
+                    }
                   }}
                   placeholder="name@youragency.in"
                   className="w-full min-h-[42px] px-3.5 font-mono border border-ink/20 rounded-xl focus:outline-none focus:border-marigold"

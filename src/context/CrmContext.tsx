@@ -48,6 +48,7 @@ interface CrmContextValue {
     employeeId: number,
     fallback?: {
       companyId: number;
+      companyName?: string;
       email: string;
       name: string;
       roleId: number;
@@ -55,6 +56,7 @@ interface CrmContextValue {
     }
   ) => void;
   resetDemoData: () => void;
+  restoreFromBackup: (backupState: CrmStoreState) => void;
 
   // Leads & WhatsApp
   createLead: (input: {
@@ -177,7 +179,7 @@ interface CrmContextValue {
     marketplaceOptIn: boolean;
     marketplaceTier: MarketplaceTier;
     rankOrder: number;
-  }) => Company;
+  }) => { company: Company; adminEmployee: Employee; adminRole: Role };
 }
 
 const CrmContext = createContext<CrmContextValue | null>(null);
@@ -256,6 +258,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     employeeId: number,
     fallback?: {
       companyId: number;
+      companyName?: string;
       email: string;
       name: string;
       roleId: number;
@@ -263,8 +266,51 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   ) => {
     setState((prev) => {
+      const targetCompanyId = fallback?.companyId;
+      const hasCompany = targetCompanyId
+        ? prev.companies.some((c) => c.id === targetCompanyId)
+        : true;
+      const nextCompanies: Company[] =
+        !hasCompany && fallback
+          ? [
+              ...prev.companies,
+              {
+                id: fallback.companyId,
+                name: fallback.companyName || `Company #${fallback.companyId}`,
+                email: fallback.email,
+                phone: '',
+                whatsappPhone: '',
+                address: '',
+                gstNumber: '',
+                status: 'active',
+                marketplaceOptIn: false,
+                marketplaceTier: 'standard',
+                rankOrder: prev.companies.length + 1,
+                itineraryDefaults: {
+                  inclusions:
+                    'Hotel stays with daily breakfast and dinner\nPrivate vehicle with driver\nTolls and parking',
+                  exclusions: 'Flights or rail tickets\nPersonal expenses and optional activities',
+                  terms: 'Standard check-in 12 PM / check-out 10 AM.',
+                  paymentPolicy: '30% advance on booking, 70% before travel.',
+                },
+                whatsappConfig: {
+                  phoneNumberId: '',
+                  businessAccountId: '',
+                  accessTokenMasked: '',
+                  verifyToken: `verify_${fallback.companyId}_2025`,
+                  webhookUrl: `https://crm.assist4travellers.in/api/webhooks/whatsapp?company=${fallback.companyId}`,
+                },
+                createdAt: new Date().toISOString(),
+              },
+            ]
+          : prev.companies;
+
       const existingEmp =
-        prev.employees.find((e) => e.id === employeeId) ??
+        prev.employees.find(
+          (e) =>
+            e.id === employeeId &&
+            (targetCompanyId === undefined || e.companyId === targetCompanyId)
+        ) ??
         (fallback
           ? prev.employees.find(
               (e) =>
@@ -276,6 +322,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (existingEmp) {
         return {
           ...prev,
+          companies: nextCompanies,
           activeEmployeeId: existingEmp.id,
           activeCompanyId: existingEmp.companyId,
         };
@@ -283,7 +330,9 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (!fallback) return prev;
 
-      const hasRole = prev.roles.some((r) => r.id === fallback.roleId);
+      const hasRole = prev.roles.some(
+        (r) => r.id === fallback.roleId && r.companyId === fallback.companyId
+      );
       const nextRoles = hasRole
         ? prev.roles
         : [
@@ -296,7 +345,13 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               permissions:
                 fallback.roleName === 'Agency Admin'
                   ? ALL_PERMISSIONS.map((p) => p.key)
-                  : (['leads.view', 'leads.manage', 'customers.manage', 'bookings.manage', 'packages.manage'] as PermissionKey[]),
+                  : ([
+                      'leads.view',
+                      'leads.manage',
+                      'customers.manage',
+                      'bookings.manage',
+                      'packages.manage',
+                    ] as PermissionKey[]),
             },
           ];
 
@@ -313,6 +368,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       return {
         ...prev,
+        companies: nextCompanies,
         roles: nextRoles,
         employees: [...prev.employees, hydratedEmp],
         activeEmployeeId: hydratedEmp.id,
@@ -326,6 +382,15 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setState(fresh);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const restoreFromBackup = (backupState: CrmStoreState) => {
+    setState(backupState);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(backupState));
     } catch {
       // Ignore
     }
@@ -1185,7 +1250,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roles: [...prev.roles, adminRole],
       employees: [...prev.employees, adminEmp],
     }));
-    return created;
+    return { company: created, adminEmployee: adminEmp, adminRole };
   };
 
   const value: CrmContextValue = {
@@ -1197,6 +1262,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveCompany,
     setActiveEmployee,
     resetDemoData,
+    restoreFromBackup,
     createLead,
     updateLead,
     sendWhatsAppMessage,

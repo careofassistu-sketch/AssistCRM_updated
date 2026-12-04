@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Code2, Copy, Link2, Send } from 'lucide-react';
+import { CheckCircle2, Code2, Copy, Database, Download, Link2, Send } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { formatDateTimeIN } from '../../utils/calculations';
+import {
+  generateJsonBackup,
+  generateMySqlBackupSql,
+  triggerFileDownload,
+} from '../../utils/databaseBackup';
 
 export const SettingsPage: React.FC = () => {
   const { state, activeCompany, updateCompanySettings, simulateIncomingWebhook } = useCrm();
 
   const [tab, setTab] = useState<'profile' | 'itinerary' | 'whatsapp' | 'webhook'>('profile');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -134,6 +140,26 @@ export const SettingsPage: React.FC = () => {
     });
     setSimMsg('');
     flashSaved();
+  };
+
+  const handleDownloadCompanyBackup = (format: 'sql' | 'json') => {
+    const slug = activeCompany.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    if (format === 'sql') {
+      const filename = `assist-crm-company-${activeCompany.id}-${slug || 'backup'}-${dateStamp}.sql`;
+      const sql = generateMySqlBackupSql(state, activeCompany.id);
+      triggerFileDownload(filename, sql, 'application/sql;charset=utf-8');
+      setBackupNotice(`MySQL backup downloaded for ${activeCompany.name} (${filename}).`);
+    } else {
+      const filename = `assist-crm-company-${activeCompany.id}-${slug || 'backup'}-${dateStamp}.json`;
+      const json = generateJsonBackup(state, activeCompany.id);
+      triggerFileDownload(filename, json, 'application/json;charset=utf-8');
+      setBackupNotice(`JSON backup downloaded for ${activeCompany.name} (${filename}).`);
+    }
+    setTimeout(() => setBackupNotice(null), 6000);
   };
 
   return (
@@ -332,6 +358,44 @@ export const SettingsPage: React.FC = () => {
                 {embedSnippet}
               </pre>
             </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'profile' && (
+        <div className="bg-white border border-ink/12 rounded-xl p-5 lg:p-6 space-y-4 max-w-3xl text-xs">
+          <div className="flex items-center gap-2 font-display text-sm font-semibold text-ink">
+            <Database className="w-4 h-4 text-pine" />
+            <span>Company Database Backup ({activeCompany.name})</span>
+          </div>
+          <p className="text-slate-ink leading-relaxed">
+            Download a complete backup containing strictly {activeCompany.name}&apos;s own leads,
+            customers, packages, itineraries, bookings, invoices, payments, and vendor records (Company
+            ID #{activeCompany.id}). Exports exclude password hashes and API secrets.
+          </p>
+          {backupNotice && (
+            <div className="p-3 rounded-lg bg-pine/10 border border-pine/20 text-pine flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{backupNotice}</span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => handleDownloadCompanyBackup('sql')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-pine hover:bg-pine/90 text-white font-semibold"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Company MySQL (.sql)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadCompanyBackup('json')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-ink/20 bg-paper hover:bg-paper-warm text-ink font-semibold"
+            >
+              <Download className="w-3.5 h-3.5 text-marigold-deep" />
+              Download Company JSON (.json)
+            </button>
           </div>
         </div>
       )}

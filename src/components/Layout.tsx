@@ -62,6 +62,7 @@ export const Layout: React.FC = () => {
     ) {
       setActiveEmployee(agencyUser.employeeId, {
         companyId: agencyUser.companyId,
+        companyName: agencyUser.companyName,
         email: agencyUser.email,
         name: agencyUser.name,
         roleId: agencyUser.roleId,
