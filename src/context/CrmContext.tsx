@@ -28,7 +28,7 @@ import {
   VendorPaymentLog,
   WhatsAppMessage,
 } from '../types/crm';
-import { createSeedState, CrmStoreState } from '../seedData';
+import { createSeedState, CrmStoreState } from '../data/seedData';
 import {
   calculateBillTotals,
   calculateBookingFromItinerary,
