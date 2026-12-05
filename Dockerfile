@@ -16,7 +16,7 @@ ENV PORT=3000
 COPY --from=builder /app/package.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/dist-server ./dist-server
+COPY --from=builder /app/server-bundle.mjs ./server-bundle.mjs
 COPY --from=builder /app/server.js ./server.js
 
 EXPOSE 3000

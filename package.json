@@ -8,10 +8,10 @@
     "start": "node server.js",
     "start:prod": "NODE_ENV=production node server.js",
     "build:client": "vite build",
-    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist-server/server.mjs",
+    "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=server-bundle.mjs",
     "build": "npm run build:client && npm run build:server",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-server",
+    "clean": "rm -rf dist dist-server server-bundle.mjs",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

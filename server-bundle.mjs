@@ -1,0 +1,1038 @@
+// server.ts
+import "dotenv/config";
+import crypto from "crypto";
+import fs from "fs";
+import http from "http";
+import path from "path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import JSZip from "jszip";
+function resolvePort() {
+  const idx = process.argv.indexOf("--port");
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const parsed = Number(process.argv[idx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const envPort = Number(process.env.PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3e3;
+}
+function resolveRootDir() {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  if (fs.existsSync(path.join(currentDir, "package.json"))) {
+    return currentDir;
+  }
+  const parentDir = path.resolve(currentDir, "..");
+  if (fs.existsSync(path.join(parentDir, "package.json"))) {
+    return parentDir;
+  }
+  return path.resolve(process.cwd());
+}
+var ROOT_DIR = resolveRootDir();
+var AUTH_STORE_DIR = path.join(ROOT_DIR, "data");
+var AUTH_STORE_PATH = path.join(AUTH_STORE_DIR, "auth-store.json");
+var PORT = resolvePort();
+var IS_PROD = process.env.NODE_ENV === "production";
+var SESSION_SECRET = process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16 ? process.env.SESSION_SECRET : crypto.randomBytes(32).toString("hex");
+function staffKey(companyId, email) {
+  return `${companyId}:${email.trim().toLowerCase()}`;
+}
+var staffDirectory = /* @__PURE__ */ new Map([
+  [
+    staffKey(1, "raghav@uniquedestination.in"),
+    {
+      employeeId: 1,
+      companyId: 1,
+      companyName: "Unique Destination",
+      name: "Raghav Thakur",
+      email: "raghav@uniquedestination.in",
+      roleId: 1,
+      roleName: "Agency Admin"
+    }
+  ],
+  [
+    staffKey(1, "meera@uniquedestination.in"),
+    {
+      employeeId: 2,
+      companyId: 1,
+      companyName: "Unique Destination",
+      name: "Meera Chauhan",
+      email: "meera@uniquedestination.in",
+      roleId: 2,
+      roleName: "Sales Executive"
+    }
+  ],
+  [
+    staffKey(1, "vikram@uniquedestination.in"),
+    {
+      employeeId: 3,
+      companyId: 1,
+      companyName: "Unique Destination",
+      name: "Vikram Negi",
+      email: "vikram@uniquedestination.in",
+      roleId: 3,
+      roleName: "Accounts Manager"
+    }
+  ],
+  [
+    staffKey(2, "tenzin@himalayantrails.in"),
+    {
+      employeeId: 4,
+      companyId: 2,
+      companyName: "Himalayan Trails Co.",
+      name: "Tenzin Dorje",
+      email: "tenzin@himalayantrails.in",
+      roleId: 4,
+      roleName: "Agency Admin"
+    }
+  ],
+  [
+    staffKey(2, "sonam@himalayantrails.in"),
+    {
+      employeeId: 5,
+      companyId: 2,
+      companyName: "Himalayan Trails Co.",
+      name: "Sonam Angmo",
+      email: "sonam@himalayantrails.in",
+      roleId: 5,
+      roleName: "Sales Executive"
+    }
+  ]
+]);
+var tenantRegistry = /* @__PURE__ */ new Map([
+  [1, { companyId: 1, companyName: "Unique Destination" }],
+  [2, { companyId: 2, companyName: "Himalayan Trails Co." }]
+]);
+var agencyPasswordHashes = /* @__PURE__ */ new Map();
+var superAdminAccount = null;
+var revokedJtis = /* @__PURE__ */ new Set();
+function isValidStoredPassword(val) {
+  return Boolean(val) && typeof val === "object" && typeof val.salt === "string" && typeof val.hash === "string" && val.salt.length > 0 && val.hash.length > 0;
+}
+function loadAuthStore() {
+  try {
+    if (!fs.existsSync(AUTH_STORE_PATH)) return;
+    const raw = fs.readFileSync(AUTH_STORE_PATH, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return;
+    if (Array.isArray(parsed.tenants)) {
+      for (const t of parsed.tenants) {
+        if (t && Number.isInteger(t.companyId) && t.companyId > 0 && typeof t.companyName === "string") {
+          tenantRegistry.set(t.companyId, { companyId: t.companyId, companyName: t.companyName });
+        }
+      }
+    }
+    if (Array.isArray(parsed.staff)) {
+      for (const s of parsed.staff) {
+        if (s && Number.isInteger(s.companyId) && s.companyId > 0 && typeof s.email === "string" && s.email.includes("@") && typeof s.name === "string") {
+          const email = s.email.trim().toLowerCase();
+          staffDirectory.set(staffKey(s.companyId, email), {
+            employeeId: Number(s.employeeId) || 1,
+            companyId: s.companyId,
+            companyName: String(s.companyName || tenantRegistry.get(s.companyId)?.companyName || "Agency"),
+            name: s.name,
+            email,
+            roleId: Number(s.roleId) || 1,
+            roleName: String(s.roleName || "Staff")
+          });
+        }
+      }
+    }
+    if (parsed.agencyPasswordHashes && typeof parsed.agencyPasswordHashes === "object") {
+      for (const [k, v] of Object.entries(parsed.agencyPasswordHashes)) {
+        if (k.includes(":") && isValidStoredPassword(v)) {
+          agencyPasswordHashes.set(k, { salt: v.salt, hash: v.hash });
+        }
+      }
+    }
+    if (parsed.superAdminAccount && typeof parsed.superAdminAccount.email === "string" && isValidStoredPassword(parsed.superAdminAccount.passwordHash)) {
+      superAdminAccount = {
+        email: parsed.superAdminAccount.email.trim().toLowerCase(),
+        name: String(parsed.superAdminAccount.name || "Platform Super Admin"),
+        passwordHash: {
+          salt: parsed.superAdminAccount.passwordHash.salt,
+          hash: parsed.superAdminAccount.passwordHash.hash
+        }
+      };
+    }
+  } catch (err) {
+    console.warn("Could not load persisted auth store; using defaults:", err);
+  }
+}
+function persistAuthStore() {
+  try {
+    if (!fs.existsSync(AUTH_STORE_DIR)) {
+      fs.mkdirSync(AUTH_STORE_DIR, { recursive: true, mode: 448 });
+    }
+    const payload = {
+      version: 1,
+      tenants: Array.from(tenantRegistry.values()),
+      staff: Array.from(staffDirectory.values()),
+      agencyPasswordHashes: Object.fromEntries(agencyPasswordHashes.entries()),
+      superAdminAccount
+    };
+    const tmpPath = `${AUTH_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 384 });
+    fs.renameSync(tmpPath, AUTH_STORE_PATH);
+  } catch (err) {
+    console.warn("Could not persist auth store:", err);
+  }
+}
+function findStaffByScope(email, requestedCompanyId) {
+  const normalized = email.trim().toLowerCase();
+  if (requestedCompanyId !== void 0 && Number.isInteger(requestedCompanyId) && requestedCompanyId > 0) {
+    const exact = staffDirectory.get(staffKey(requestedCompanyId, normalized));
+    return exact ? [exact] : [];
+  }
+  const matches = [];
+  for (const entry of staffDirectory.values()) {
+    if (entry.email === normalized) {
+      matches.push(entry);
+    }
+  }
+  return matches;
+}
+loadAuthStore();
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return { salt, hash };
+}
+function verifyPassword(password, stored) {
+  const derived = crypto.scryptSync(password, stored.salt, 64);
+  const expected = Buffer.from(stored.hash, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+function timingSafeStringCompare(a, b) {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+function signToken(payload) {
+  const full = {
+    ...payload,
+    jti: crypto.randomBytes(16).toString("hex"),
+    exp: Date.now() + 12 * 60 * 60 * 1e3
+    // 12 hours
+  };
+  const encoded = Buffer.from(JSON.stringify(full)).toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  return `${encoded}.${sig}`;
+}
+function verifyToken(token) {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SECRET).update(encoded).digest("base64url");
+  if (!timingSafeStringCompare(sig, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) return null;
+    if (revokedJtis.has(parsed.jti)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function extractBearer(req) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) return null;
+  return verifyToken(header.slice(7).trim());
+}
+function requireScope(allowedScopes) {
+  return (req, res, next) => {
+    const session = extractBearer(req);
+    if (!session) {
+      res.status(401).json({ error: "Authentication required. Please sign in." });
+      return;
+    }
+    if (!allowedScopes.includes(session.scope)) {
+      res.status(403).json({ error: "Access denied for this portal role." });
+      return;
+    }
+    req.session = session;
+    next();
+  };
+}
+function normalizeEnvValue(val) {
+  const trimmed = (val || "").trim();
+  if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+function getEnvSuperAdminConfig() {
+  const envPass = normalizeEnvValue(process.env.SUPER_ADMIN_PASSWORD);
+  const envEmail = (normalizeEnvValue(process.env.SUPER_ADMIN_EMAIL) || "superadmin@assistcrm.in").toLowerCase();
+  return { envPass, envEmail, configured: envPass.length > 0 };
+}
+function getEnvAgencyDefaultPassword() {
+  return normalizeEnvValue(process.env.AGENCY_DEFAULT_PASSWORD);
+}
+function isUsableSecret(val) {
+  const cleaned = normalizeEnvValue(val);
+  if (!cleaned) return false;
+  if (cleaned === "MY_GEMINI_API_KEY" || cleaned === "MY_OPENAI_API_KEY") return false;
+  return true;
+}
+function parseJsonLoose(raw) {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  return JSON.parse(candidate);
+}
+async function runWithRetry(fn, maxAttempts = 2) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isPermanent = /400|401|403|404|API_KEY_INVALID|PERMISSION_DENIED|invalid_api_key/i.test(msg);
+      if (isPermanent || attempt >= maxAttempts) break;
+      await new Promise((r) => setTimeout(r, 800 * attempt));
+    }
+  }
+  throw lastErr;
+}
+var VALID_ARTWORKS = /* @__PURE__ */ new Set(["ladakh", "kashmir", "spiti", "himachal", "kerala", "rajasthan"]);
+async function generateTourPackageWithAI(params) {
+  const { prompt, destinationHint, durationDaysHint, hotelNames = [], vehicleNames = [] } = params;
+  const systemInstruction = `You are a senior Indian travel agency product designer creating structured tour packages for a B2B travel CRM.
+Given a brief prompt from an agency staff member, produce a realistic, commercially accurate tour package in JSON with:
+- name: crisp marketing title (max 70 chars)
+- destination: primary region/city (e.g. "Ladakh", "Kashmir", "Spiti Valley", "Kerala", "Rajasthan", "Himachal Pradesh")
+- durationDays: integer between 2 and 14
+- durationNights: integer equal to durationDays - 1
+- summary: 2-sentence compelling customer-facing overview
+- artwork: one of "ladakh", "kashmir", "spiti", "himachal", "kerala", "rajasthan"
+- publicPriceAdult: realistic INR integer per adult (e.g. 18500)
+- publicPriceChild: realistic INR integer per child (roughly 55-65% of adult price)
+- inclusions: newline-separated bullet items (no markdown symbols, 4-6 concise lines)
+- exclusions: newline-separated bullet items (no markdown symbols, 4-5 concise lines)
+- terms: 3 concise booking terms separated by newlines
+- paymentPolicy: 3 concise payment milestone lines separated by newlines
+- templateName: itinerary edition name (e.g. "Honeymoon Signature", "Standard Comfort", "Luxury Expedition")
+- templateSummary: 1-sentence summary of the stays and transport tier
+- days: array of exactly durationDays objects, each with dayNumber (1..durationDays), title (short day headline), and description (2 concise sentences of route and sights).`;
+  const userPrompt = [
+    `Agent prompt: ${prompt}`,
+    destinationHint ? `Preferred destination: ${destinationHint}` : "",
+    durationDaysHint ? `Preferred duration: ${durationDaysHint} days` : "",
+    hotelNames.length > 0 ? `Agency catalog hotels available: ${hotelNames.slice(0, 8).join(", ")}` : "",
+    vehicleNames.length > 0 ? `Agency catalog vehicles available: ${vehicleNames.slice(0, 8).join(", ")}` : "",
+    "Return valid JSON only."
+  ].filter(Boolean).join("\n");
+  const openaiKey = normalizeEnvValue(process.env.OPENAI_API_KEY);
+  const geminiKey = normalizeEnvValue(process.env.GEMINI_API_KEY);
+  const hasOpenAI = isUsableSecret(openaiKey);
+  const hasGemini = isUsableSecret(geminiKey);
+  const errors = [];
+  if (hasOpenAI) {
+    try {
+      const model = normalizeEnvValue(process.env.OPENAI_MODEL) || "gpt-4o-mini";
+      const result = await runWithRetry(async () => {
+        const response = await fetch("https://api.openai.com/v1/chat/completions", {
+          method: "POST",
+          signal: AbortSignal.timeout(25e3),
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${openaiKey}`
+          },
+          body: JSON.stringify({
+            model,
+            response_format: { type: "json_object" },
+            messages: [
+              { role: "system", content: systemInstruction },
+              { role: "user", content: userPrompt }
+            ]
+          })
+        });
+        if (!response.ok) {
+          let detail = `status ${response.status}`;
+          try {
+            const errJson = await response.json();
+            if (errJson?.error?.message) detail = `${response.status}: ${errJson.error.message}`;
+          } catch {
+          }
+          throw new Error(`OpenAI request failed (${detail})`);
+        }
+        const data = await response.json();
+        const raw = data.choices?.[0]?.message?.content;
+        if (!raw) throw new Error("OpenAI returned an empty response.");
+        const parsed = parseJsonLoose(raw);
+        return { provider: "OpenAI GPT", model, draft: normalizeDraft(parsed, durationDaysHint) };
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "OpenAI request failed.";
+      console.warn("[AI Package Generator] OpenAI failed, checking Gemini fallback:", msg);
+      errors.push(msg);
+    }
+  }
+  if (hasGemini) {
+    try {
+      const model = "gemini-4-hydrogen";
+      const ai = new GoogleGenAI({
+        apiKey: geminiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
+        }
+      });
+      const result = await runWithRetry(async () => {
+        const response = await ai.models.generateContent({
+          model,
+          contents: userPrompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                name: { type: Type.STRING },
+                destination: { type: Type.STRING },
+                durationDays: { type: Type.INTEGER },
+                durationNights: { type: Type.INTEGER },
+                summary: { type: Type.STRING },
+                artwork: { type: Type.STRING },
+                publicPriceAdult: { type: Type.INTEGER },
+                publicPriceChild: { type: Type.INTEGER },
+                inclusions: { type: Type.STRING },
+                exclusions: { type: Type.STRING },
+                terms: { type: Type.STRING },
+                paymentPolicy: { type: Type.STRING },
+                templateName: { type: Type.STRING },
+                templateSummary: { type: Type.STRING },
+                days: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      dayNumber: { type: Type.INTEGER },
+                      title: { type: Type.STRING },
+                      description: { type: Type.STRING }
+                    },
+                    required: ["dayNumber", "title", "description"]
+                  }
+                }
+              },
+              required: [
+                "name",
+                "destination",
+                "durationDays",
+                "durationNights",
+                "summary",
+                "artwork",
+                "publicPriceAdult",
+                "publicPriceChild",
+                "inclusions",
+                "exclusions",
+                "terms",
+                "paymentPolicy",
+                "templateName",
+                "templateSummary",
+                "days"
+              ]
+            }
+          }
+        });
+        const raw = (response.text ?? "").trim();
+        if (!raw) throw new Error("Gemini returned an empty response.");
+        const parsed = parseJsonLoose(raw);
+        return { provider: "Gemini AI", model, draft: normalizeDraft(parsed, durationDaysHint) };
+      });
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gemini request failed.";
+      console.warn("[AI Package Generator] Gemini failed:", msg);
+      errors.push(`Gemini error: ${msg}`);
+    }
+  }
+  if (errors.length > 0) {
+    throw new Error(errors.join(" | "));
+  }
+  throw new Error(
+    "No AI API key is configured on the server. Set GEMINI_API_KEY or OPENAI_API_KEY in Settings -> Secrets (or your server .env)."
+  );
+}
+function normalizeDraft(raw, durationHint) {
+  const daysArr = Array.isArray(raw.days) ? raw.days : [];
+  const durationDays = Math.max(
+    1,
+    Math.min(21, Number(raw.durationDays) || daysArr.length || durationHint || 5)
+  );
+  const durationNights = Math.max(0, Number(raw.durationNights) || durationDays - 1);
+  const artworkRaw = String(raw.artwork || "himachal").toLowerCase();
+  const artwork = VALID_ARTWORKS.has(artworkRaw) ? artworkRaw : "himachal";
+  const normalizedDays = daysArr.length > 0 ? daysArr.slice(0, 21).map((d, idx) => ({
+    dayNumber: idx + 1,
+    title: String(d.title || `Day ${idx + 1}`).slice(0, 120),
+    description: String(d.description || "Sightseeing and local transfers.").slice(0, 600)
+  })) : Array.from({ length: durationDays }, (_, idx) => ({
+    dayNumber: idx + 1,
+    title: `Day ${idx + 1}`,
+    description: "Sightseeing and transfers as planned."
+  }));
+  return {
+    name: String(raw.name || "Custom Tour Package").slice(0, 120),
+    destination: String(raw.destination || "Himalayas").slice(0, 80),
+    durationDays: normalizedDays.length,
+    durationNights: Math.max(0, normalizedDays.length - 1),
+    summary: String(raw.summary || "").slice(0, 600),
+    artwork,
+    publicPriceAdult: Math.max(0, Math.round(Number(raw.publicPriceAdult) || 18e3)),
+    publicPriceChild: Math.max(0, Math.round(Number(raw.publicPriceChild) || 10500)),
+    inclusions: String(raw.inclusions || ""),
+    exclusions: String(raw.exclusions || ""),
+    terms: String(raw.terms || ""),
+    paymentPolicy: String(raw.paymentPolicy || ""),
+    templateName: String(raw.templateName || "AI Draft Standard").slice(0, 60),
+    templateSummary: String(raw.templateSummary || "AI-generated day-by-day tour itinerary.").slice(
+      0,
+      240
+    ),
+    days: normalizedDays
+  };
+}
+var ALLOWLISTED_ROOT_FILES = [
+  "package.json",
+  "package-lock.json",
+  "tsconfig.json",
+  "vite.config.ts",
+  "index.html",
+  "server.ts",
+  "server.js",
+  "server-bundle.mjs",
+  ".env.example",
+  ".gitignore",
+  "Dockerfile",
+  "docker-compose.yml",
+  "ecosystem.config.cjs",
+  "nginx.conf.example",
+  "DEPLOYMENT.md",
+  "HOSTINGER_DEPLOYMENT.md",
+  "database/schema.sql"
+];
+var ALLOWLISTED_ICONS = /* @__PURE__ */ new Set([
+  "icon-192_0226c5f0.png",
+  "icon-512_0ae31f54.png"
+]);
+function addFileIfConfined(zip, relativePath, zipPath = relativePath) {
+  const resolved = path.resolve(ROOT_DIR, relativePath);
+  if (!resolved.startsWith(ROOT_DIR + path.sep)) return;
+  if (!fs.existsSync(resolved)) return;
+  const stat = fs.lstatSync(resolved);
+  if (stat.isSymbolicLink() || !stat.isFile()) return;
+  zip.file(zipPath.replace(/\\/g, "/"), fs.readFileSync(resolved));
+}
+function addDirectorySafe(zip, relativeDir, options) {
+  const baseAbs = path.resolve(ROOT_DIR, relativeDir);
+  if (!baseAbs.startsWith(ROOT_DIR + path.sep) || !fs.existsSync(baseAbs)) return;
+  const walk = (currentAbs, currentRel) => {
+    const entries = fs.readdirSync(currentAbs, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+      if (entry.isSymbolicLink()) continue;
+      const nextAbs = path.resolve(currentAbs, entry.name);
+      if (!nextAbs.startsWith(baseAbs + path.sep)) continue;
+      const nextRel = path.posix.join(currentRel.replace(/\\/g, "/"), entry.name);
+      if (entry.isDirectory()) {
+        walk(nextAbs, nextRel);
+      } else if (entry.isFile()) {
+        if (options?.filterUnusedAiStudioUploads && nextRel.includes("/assets/aistudio/") && !ALLOWLISTED_ICONS.has(entry.name)) {
+          continue;
+        }
+        zip.file(nextRel, fs.readFileSync(nextAbs));
+      }
+    }
+  };
+  walk(baseAbs, relativeDir);
+}
+async function buildSelfHostZipBuffer() {
+  const zip = new JSZip();
+  for (const rel of ALLOWLISTED_ROOT_FILES) {
+    addFileIfConfined(zip, rel);
+  }
+  for (const iconName of ALLOWLISTED_ICONS) {
+    addFileIfConfined(zip, path.posix.join("public/assets/aistudio", iconName));
+  }
+  addDirectorySafe(zip, "src");
+  if (fs.existsSync(path.join(ROOT_DIR, "dist", "index.html"))) {
+    addDirectorySafe(zip, "dist", { filterUnusedAiStudioUploads: true });
+  }
+  if (fs.existsSync(path.join(ROOT_DIR, "dist-server", "server.mjs"))) {
+    addDirectorySafe(zip, "dist-server");
+  }
+  return zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 }
+  });
+}
+async function startServer() {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(express.json({ limit: "1mb" }));
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, mode: IS_PROD ? "production" : "development" });
+  });
+  app.get("/api/auth/super-admin/status", (_req, res) => {
+    const env = getEnvSuperAdminConfig();
+    const needsSetup = !env.configured && superAdminAccount === null;
+    res.json({
+      needsSetup,
+      envConfigured: env.configured,
+      suggestedEmail: superAdminAccount?.email ?? env.envEmail
+    });
+  });
+  app.post("/api/auth/super-admin/setup", (req, res) => {
+    const env = getEnvSuperAdminConfig();
+    if (env.configured || superAdminAccount !== null) {
+      res.status(409).json({ error: "Super Admin password is already configured. Please sign in." });
+      return;
+    }
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const name = String(req.body?.name || "Platform Super Admin").trim();
+    if (!email || !email.includes("@")) {
+      res.status(400).json({ error: "Please enter a valid Super Admin email." });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: "Password must be at least 6 characters." });
+      return;
+    }
+    superAdminAccount = {
+      email,
+      name: name || "Platform Super Admin",
+      passwordHash: hashPassword(password)
+    };
+    persistAuthStore();
+    const token = signToken({
+      scope: "super_admin",
+      email: superAdminAccount.email,
+      name: superAdminAccount.name
+    });
+    res.json({
+      token,
+      user: {
+        scope: "super_admin",
+        email: superAdminAccount.email,
+        name: superAdminAccount.name
+      }
+    });
+  });
+  app.post("/api/auth/super-admin/login", (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    if (!email || !password) {
+      res.status(400).json({ error: "Email and password are required." });
+      return;
+    }
+    const env = getEnvSuperAdminConfig();
+    let authenticated = false;
+    let displayName = "Platform Super Admin";
+    if (env.configured) {
+      if (timingSafeStringCompare(email, env.envEmail) && timingSafeStringCompare(password, env.envPass)) {
+        authenticated = true;
+      }
+    } else if (superAdminAccount) {
+      if (timingSafeStringCompare(email, superAdminAccount.email) && verifyPassword(password, superAdminAccount.passwordHash)) {
+        authenticated = true;
+        displayName = superAdminAccount.name;
+      }
+    } else {
+      res.status(400).json({ error: "Super Admin is not initialized yet. Complete first-run setup." });
+      return;
+    }
+    if (!authenticated) {
+      res.status(401).json({ error: "Invalid Super Admin credentials." });
+      return;
+    }
+    const token = signToken({
+      scope: "super_admin",
+      email,
+      name: displayName
+    });
+    res.json({
+      token,
+      user: {
+        scope: "super_admin",
+        email,
+        name: displayName
+      }
+    });
+  });
+  app.post(
+    "/api/auth/super-admin/change-password",
+    requireScope(["super_admin"]),
+    (req, res) => {
+      const env = getEnvSuperAdminConfig();
+      if (env.configured) {
+        res.status(409).json({
+          error: "Super Admin password is controlled by the SUPER_ADMIN_PASSWORD environment secret. Update it in Settings -> Secrets (or your server .env) and restart."
+        });
+        return;
+      }
+      if (!superAdminAccount) {
+        res.status(400).json({ error: "Super Admin account is not initialized." });
+        return;
+      }
+      const currentPassword = String(req.body?.currentPassword || "");
+      const newPassword = String(req.body?.newPassword || "");
+      if (!currentPassword || !verifyPassword(currentPassword, superAdminAccount.passwordHash)) {
+        res.status(401).json({ error: "Current password is incorrect." });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ error: "New password must be at least 6 characters." });
+        return;
+      }
+      superAdminAccount.passwordHash = hashPassword(newPassword);
+      persistAuthStore();
+      res.json({ ok: true });
+    }
+  );
+  app.get("/api/auth/agency/tenant", (req, res) => {
+    const companyId = Number(req.query.company);
+    if (!Number.isInteger(companyId) || companyId <= 0) {
+      res.status(400).json({ error: "A valid company ID is required." });
+      return;
+    }
+    const tenant = tenantRegistry.get(companyId);
+    if (!tenant) {
+      res.status(404).json({ error: "Company portal not found." });
+      return;
+    }
+    res.json({ companyId: tenant.companyId, companyName: tenant.companyName });
+  });
+  app.post("/api/auth/agency/claim", (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const requestedCompanyId = req.body?.companyId !== void 0 && req.body?.companyId !== null ? Number(req.body.companyId) : void 0;
+    const matches = findStaffByScope(email, requestedCompanyId);
+    if (matches.length === 0) {
+      res.status(401).json({ error: "Invalid credentials for this company." });
+      return;
+    }
+    if (matches.length > 1) {
+      res.status(400).json({
+        error: "This email is registered under multiple companies. Please sign in using your company login URL (/login?company=ID)."
+      });
+      return;
+    }
+    const entry = matches[0];
+    const key = staffKey(entry.companyId, entry.email);
+    if (getEnvAgencyDefaultPassword().length > 0 || agencyPasswordHashes.has(key)) {
+      res.status(409).json({ error: "Password is already set for this account. Please sign in." });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: "Password must be at least 6 characters." });
+      return;
+    }
+    agencyPasswordHashes.set(key, hashPassword(password));
+    persistAuthStore();
+    const token = signToken({
+      scope: "agency",
+      email: entry.email,
+      name: entry.name,
+      employeeId: entry.employeeId,
+      companyId: entry.companyId,
+      roleId: entry.roleId
+    });
+    res.json({
+      token,
+      user: {
+        scope: "agency",
+        email: entry.email,
+        name: entry.name,
+        employeeId: entry.employeeId,
+        companyId: entry.companyId,
+        roleId: entry.roleId,
+        roleName: entry.roleName,
+        companyName: entry.companyName
+      }
+    });
+  });
+  app.post("/api/auth/agency/login", (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    const requestedCompanyId = req.body?.companyId !== void 0 && req.body?.companyId !== null ? Number(req.body.companyId) : void 0;
+    if (!email || !password) {
+      res.status(400).json({ error: "Work email and password are required." });
+      return;
+    }
+    const matches = findStaffByScope(email, requestedCompanyId);
+    if (matches.length === 0) {
+      res.status(401).json({ error: "Invalid credentials for this company." });
+      return;
+    }
+    const envDefault = getEnvAgencyDefaultPassword();
+    const verifyEntry = (candidate) => {
+      const storedHash = agencyPasswordHashes.get(staffKey(candidate.companyId, candidate.email));
+      if (storedHash) {
+        return verifyPassword(password, storedHash) ? "ok" : "wrong";
+      }
+      if (envDefault.length > 0) {
+        return timingSafeStringCompare(password, envDefault) ? "ok" : "wrong";
+      }
+      return "needs_claim";
+    };
+    let matchedEntry = null;
+    if (matches.length === 1) {
+      const status = verifyEntry(matches[0]);
+      if (status === "needs_claim") {
+        res.status(400).json({
+          error: "First-time sign-in: confirm a password (min 6 characters) to activate your account.",
+          needsClaim: true
+        });
+        return;
+      }
+      if (status === "ok") {
+        matchedEntry = matches[0];
+      }
+    } else {
+      const authenticated = matches.filter((m) => verifyEntry(m) === "ok");
+      if (authenticated.length === 1) {
+        matchedEntry = authenticated[0];
+      } else if (authenticated.length > 1) {
+        res.status(400).json({
+          error: "This email belongs to multiple companies. Please sign in using your company login URL (/login?company=ID)."
+        });
+        return;
+      } else {
+        const unclaimed = matches.filter((m) => verifyEntry(m) === "needs_claim");
+        if (unclaimed.length > 0) {
+          res.status(400).json({
+            error: "This email belongs to multiple companies. Open your dedicated company login URL (/login?company=ID) to activate or sign in."
+          });
+          return;
+        }
+      }
+    }
+    if (!matchedEntry) {
+      res.status(401).json({ error: "Invalid credentials for this company." });
+      return;
+    }
+    const token = signToken({
+      scope: "agency",
+      email: matchedEntry.email,
+      name: matchedEntry.name,
+      employeeId: matchedEntry.employeeId,
+      companyId: matchedEntry.companyId,
+      roleId: matchedEntry.roleId
+    });
+    res.json({
+      token,
+      user: {
+        scope: "agency",
+        email: matchedEntry.email,
+        name: matchedEntry.name,
+        employeeId: matchedEntry.employeeId,
+        companyId: matchedEntry.companyId,
+        roleId: matchedEntry.roleId,
+        roleName: matchedEntry.roleName,
+        companyName: matchedEntry.companyName
+      }
+    });
+  });
+  app.post(
+    "/api/auth/agency/register-staff",
+    requireScope(["super_admin", "agency"]),
+    (req, res) => {
+      const email = String(req.body?.email || "").trim().toLowerCase();
+      const name = String(req.body?.name || "").trim();
+      const password = String(req.body?.password || "");
+      const employeeId = Number(req.body?.employeeId) || Date.now();
+      const companyId = req.session?.scope === "agency" ? Number(req.session.companyId) : Number(req.body?.companyId) || 1;
+      const companyName = String(req.body?.companyName || "Agency").trim();
+      const roleId = Number(req.body?.roleId) || 1;
+      const roleName = String(req.body?.roleName || "Staff").trim();
+      if (req.session?.scope === "agency") {
+        const caller = staffDirectory.get(
+          staffKey(Number(req.session.companyId), req.session.email)
+        );
+        if (!caller || caller.roleName !== "Agency Admin") {
+          res.status(403).json({ error: "Only Agency Admins can manage staff credentials." });
+          return;
+        }
+      }
+      if (!email || !email.includes("@") || !name) {
+        res.status(400).json({ error: "Valid name and email are required." });
+        return;
+      }
+      if (password.length > 0 && password.length < 6) {
+        res.status(400).json({ error: "Password must be at least 6 characters." });
+        return;
+      }
+      const key = staffKey(companyId, email);
+      tenantRegistry.set(companyId, { companyId, companyName });
+      staffDirectory.set(key, {
+        employeeId,
+        companyId,
+        companyName,
+        name,
+        email,
+        roleId,
+        roleName
+      });
+      if (password.length >= 6) {
+        agencyPasswordHashes.set(key, hashPassword(password));
+      }
+      persistAuthStore();
+      res.json({ ok: true, companyId, email, passwordSet: agencyPasswordHashes.has(key) });
+    }
+  );
+  app.get("/api/auth/session", (req, res) => {
+    const session = extractBearer(req);
+    if (!session) {
+      res.status(401).json({ error: "Not authenticated." });
+      return;
+    }
+    res.json({ user: session });
+  });
+  app.post("/api/auth/logout", (req, res) => {
+    const session = extractBearer(req);
+    if (session) {
+      revokedJtis.add(session.jti);
+    }
+    res.json({ ok: true });
+  });
+  app.post(
+    "/api/ai/generate-package",
+    requireScope(["agency"]),
+    async (req, res) => {
+      const prompt = String(req.body?.prompt || "").trim();
+      const destinationHint = String(req.body?.destination || "").trim() || void 0;
+      const durationDaysHint = req.body?.durationDays ? Number(req.body.durationDays) : void 0;
+      const hotelNames = Array.isArray(req.body?.hotelNames) ? req.body.hotelNames.map((h) => String(h)).slice(0, 10) : [];
+      const vehicleNames = Array.isArray(req.body?.vehicleNames) ? req.body.vehicleNames.map((v) => String(v)).slice(0, 10) : [];
+      if (prompt.length < 3 || prompt.length > 600) {
+        res.status(400).json({
+          error: 'Please enter a tour prompt between 3 and 600 characters (e.g. "Ladakh 6N7D honeymoon package").'
+        });
+        return;
+      }
+      try {
+        const result = await generateTourPackageWithAI({
+          prompt,
+          destinationHint,
+          durationDaysHint,
+          hotelNames,
+          vehicleNames
+        });
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to generate package with AI.";
+        res.status(502).json({ error: message });
+      }
+    }
+  );
+  app.get(
+    "/api/super-admin/download-bundle",
+    requireScope(["super_admin"]),
+    async (_req, res) => {
+      try {
+        const buffer = await buildSelfHostZipBuffer();
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader(
+          "Content-Disposition",
+          'attachment; filename="assist-crm-4-travellers-server-package.zip"'
+        );
+        res.setHeader("Cache-Control", "no-store");
+        res.send(buffer);
+      } catch {
+        res.status(500).json({ error: "Failed to assemble server deployment package." });
+      }
+    }
+  );
+  const httpServer = http.createServer(app);
+  if (!IS_PROD) {
+    process.env.DISABLE_HMR = "true";
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        ws: false,
+        hmr: false
+      },
+      appType: "spa"
+    });
+    app.get("/@vite/client", (_req, res) => {
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.send(`const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    invalidate: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url.startsWith('.') && !url.startsWith('/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const parsed = new URL(url, 'http://localhost');
+  return pathname + '?' + queryToInject + (parsed.search ? '&' + parsed.search.slice(1) : '') + parsed.hash;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(ROOT_DIR, "dist");
+    app.use(express.static(distDir));
+    app.use("/api", (_req, res) => {
+      res.status(404).json({ error: "API endpoint not found." });
+    });
+    app.get("*", (_req, res) => {
+      const indexHtml = path.join(distDir, "index.html");
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send("Application build not found.");
+      }
+    });
+  }
+  httpServer.listen(PORT, "0.0.0.0", () => {
+    console.log(`Assist CRM 4 Travellers server running on http://0.0.0.0:${PORT}`);
+  });
+}
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});

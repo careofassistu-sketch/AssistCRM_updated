@@ -652,6 +652,7 @@ const ALLOWLISTED_ROOT_FILES = [
   'index.html',
   'server.ts',
   'server.js',
+  'server-bundle.mjs',
   '.env.example',
   '.gitignore',
   'Dockerfile',
