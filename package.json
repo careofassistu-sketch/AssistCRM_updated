@@ -10,6 +10,7 @@
     "build:client": "vite build",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=server-bundle.mjs",
     "build": "npm run build:client && npm run build:server",
+    "postinstall": "node scripts/postinstall-build.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server server-bundle.mjs",
     "lint": "tsc --noEmit"

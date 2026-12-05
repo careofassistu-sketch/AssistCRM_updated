@@ -509,6 +509,7 @@ var ALLOWLISTED_ROOT_FILES = [
   "server.ts",
   "server.js",
   "server-bundle.mjs",
+  "scripts/postinstall-build.mjs",
   ".env.example",
   ".gitignore",
   "Dockerfile",
@@ -1014,7 +1015,15 @@ export class ErrorOverlay extends HTMLElement {}
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(ROOT_DIR, "dist");
+    const distCandidates = [
+      path.resolve(ROOT_DIR, "dist"),
+      path.resolve(process.cwd(), "dist"),
+      path.resolve(ROOT_DIR, "..", "dist"),
+      path.resolve(ROOT_DIR, "..", "public_html"),
+      path.resolve(ROOT_DIR, "public"),
+      path.resolve(ROOT_DIR, "build")
+    ];
+    const distDir = distCandidates.find((dir) => fs.existsSync(path.join(dir, "index.html"))) ?? path.resolve(ROOT_DIR, "dist");
     app.use(express.static(distDir));
     app.use("/api", (_req, res) => {
       res.status(404).json({ error: "API endpoint not found." });
@@ -1024,7 +1033,9 @@ export class ErrorOverlay extends HTMLElement {}
       if (fs.existsSync(indexHtml)) {
         res.sendFile(indexHtml);
       } else {
-        res.status(404).send("Application build not found.");
+        res.status(404).send(
+          'Application build not found. Ensure "npm run build" runs during Hostinger deployment so dist/index.html is generated.'
+        );
       }
     });
   }
