@@ -136,9 +136,9 @@ DB_PASSWORD="REPLACE_WITH_STRONG_DB_PASSWORD"
 2. Upload & extract `assist-crm-4-travellers-server-package.zip` into your Node.js app root directory (or connect your Git repository).
 3. Configure the Node.js App settings:
    - **Node.js Version:** `22.x`
-   - **Build Command:** `npm install && npm run build`
-   - **Start Command / Startup File:** `server.js` (or `npm run start:prod`)
-     - *Note:* `server.js` spawns `tsx server.ts` and automatically respects Hostinger's injected `PORT` environment variable.
+   - **Build Command:** `npm install && npm run build` (builds both React `dist/` and compiled backend `dist-server/server.mjs`)
+   - **Start Command / Startup File:** `server.js` (or `npm start`, which runs `node server.js` directly — no `npx` or `tsx` required at runtime)
+     - *Note:* `server.js` imports `./dist-server/server.mjs` directly inside the active Node.js process, automatically sets `NODE_ENV=production`, listens on `process.env.PORT`, and binds to `0.0.0.0`.
 4. Add the environment variables from **Step 3** in the hPanel **Environment Variables** panel (keep `NODE_ENV=production`).
    - *Important:* On Hostinger shared/cloud Node.js hosting, let Hostinger inject `PORT` automatically if it provides one; otherwise set `PORT=3000`.
 5. Click **Deploy / Restart Application**.

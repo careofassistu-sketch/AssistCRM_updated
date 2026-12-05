@@ -99,7 +99,7 @@ GEMINI_API_KEY=""
 
 - **Node.js Version:** `22`
 - **Build Command:** `npm install && npm run build`
-- **Start Command:** `NODE_ENV=production npx tsx server.ts` (or `npm run start:prod`)
+- **Start Command:** `node server.js` (or `npm start`)
 - **Environment Variables:** Add the variables from Step 1 in your hosting panel's Environment/Secrets settings.
 - **Health Check Path:** `/api/health`
 

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -14,10 +15,23 @@ function resolvePort(): number {
     const parsed = Number(process.argv[idx + 1]);
     if (Number.isFinite(parsed) && parsed > 0) return parsed;
   }
-  return Number(process.env.PORT) || 3000;
+  const envPort = Number(process.env.PORT);
+  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
 }
 
-const ROOT_DIR = path.resolve(process.cwd());
+function resolveRootDir(): string {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  if (fs.existsSync(path.join(currentDir, 'package.json'))) {
+    return currentDir;
+  }
+  const parentDir = path.resolve(currentDir, '..');
+  if (fs.existsSync(path.join(parentDir, 'package.json'))) {
+    return parentDir;
+  }
+  return path.resolve(process.cwd());
+}
+
+const ROOT_DIR = resolveRootDir();
 const AUTH_STORE_DIR = path.join(ROOT_DIR, 'data');
 const AUTH_STORE_PATH = path.join(AUTH_STORE_DIR, 'auth-store.json');
 
@@ -632,6 +646,7 @@ function normalizeDraft(raw: Record<string, unknown>, durationHint?: number) {
 
 const ALLOWLISTED_ROOT_FILES = [
   'package.json',
+  'package-lock.json',
   'tsconfig.json',
   'vite.config.ts',
   'index.html',
@@ -714,6 +729,11 @@ async function buildSelfHostZipBuffer(): Promise<Buffer> {
   // Include pre-built production bundle if available (excluding legacy uploaded dump files)
   if (fs.existsSync(path.join(ROOT_DIR, 'dist', 'index.html'))) {
     addDirectorySafe(zip, 'dist', { filterUnusedAiStudioUploads: true });
+  }
+
+  // Include pre-compiled Express backend JS if available
+  if (fs.existsSync(path.join(ROOT_DIR, 'dist-server', 'server.mjs'))) {
+    addDirectorySafe(zip, 'dist-server');
   }
 
   return zip.generateAsync({
@@ -1250,8 +1270,11 @@ export class ErrorOverlay extends HTMLElement {}
 
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distDir));
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
     app.get('*', (_req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {

@@ -2,8 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'assist-crm-4-travellers',
-      script: 'node_modules/.bin/tsx',
-      args: 'server.ts',
+      script: 'server.js',
       instances: 1,
       exec_mode: 'fork',
       autorestart: true,
