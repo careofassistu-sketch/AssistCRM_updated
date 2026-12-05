@@ -1,10 +1,10 @@
 node_modules/
-build/
-dist/
-dist-server/
+/build/
+/dist/
+/dist-server/
 coverage/
 .DS_Store
 *.log
 .env*
 !.env.example
-data/
+/data/
