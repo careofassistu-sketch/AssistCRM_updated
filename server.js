@@ -1,5 +1,6 @@
-// Production entry point for Hostinger Node.js 22 hosting.
-// Launches the compiled Express backend directly in the current Node.js process (no npx / no child process).
+// Production entry point for Hostinger Node.js 22 / LiteSpeed (lsnode.js).
+// Important: No top-level await here so LiteSpeed's require('server.js') loads cleanly
+// without triggering ERR_REQUIRE_ASYNC_MODULE, while also working via `node server.js`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,4 +19,7 @@ if (!fs.existsSync(compiledServerPath)) {
   process.exit(1);
 }
 
-await import(pathToFileURL(compiledServerPath).href);
+import(pathToFileURL(compiledServerPath).href).catch((err) => {
+  console.error('[Assist CRM] Failed to start compiled backend:', err);
+  process.exit(1);
+});
