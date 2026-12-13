@@ -49,8 +49,9 @@ interface WebsiteCmsContextValue {
     phone: string;
     teamSize: string;
     message: string;
+    sourcePage?: string;
     website?: string;
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; emailSent?: boolean; error?: string }>;
   updateDemoRequestStatus: (
     superAdminToken: string,
     id: string,
@@ -373,11 +374,11 @@ export const WebsiteCmsProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(input),
         });
-        const { json } = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
+        const { json } = await readJsonSafe<{ ok?: boolean; emailSent?: boolean; error?: string }>(res);
         if (!res.ok || !json?.ok) {
           return { ok: false, error: json?.error || 'Unable to submit demo request.' };
         }
-        return { ok: true };
+        return { ok: true, emailSent: Boolean(json.emailSent) };
       } catch {
         return { ok: false, error: 'Network error while submitting demo request.' };
       }

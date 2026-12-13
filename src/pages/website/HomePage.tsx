@@ -39,6 +39,7 @@ export const HomePage: React.FC = () => {
       phone: demoPhone.trim(),
       teamSize: demoTeamSize,
       message: demoMessage.trim(),
+      sourcePage: 'Home Page',
       website: honeypot,
     });
     setSubmitting(false);

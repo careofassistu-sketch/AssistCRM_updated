@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import JSZip from "jszip";
+import nodemailer from "nodemailer";
 
 // src/utils/tenantCode.ts
 var ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
@@ -161,6 +162,8 @@ function createDefaultWebsiteCms() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   return {
     brandName: "Assist CRM 4Travel Agent",
+    logoUrl: "",
+    brandTagline: "Complete Operations CRM for Travel Agencies",
     headerCtaLabel: "Book a Demo",
     headerCtaUrl: "/contact",
     hero: {
@@ -432,7 +435,7 @@ function createDefaultWebsiteCms() {
     contactPage: {
       heading: "Schedule a walkthrough tailored to your travel agency.",
       intro: "Tell us about your team size and destinations. We will walk you through a live workspace with your own itinerary and billing workflow.",
-      email: "sales@assistcrm4travel.com",
+      email: "sales@assistuindia.com",
       phone: "+91 98160 44210",
       whatsapp: "+91 98160 44210",
       officeAddress: "Assist CRM Solutions, Sector 17 Plaza, Chandigarh & Remote Support Pan-India",
@@ -950,6 +953,26 @@ function sanitizeSafeUrlString(raw) {
   try {
     const parsed = new URL(val);
     if (parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:" || parsed.protocol === "tel:") {
+      return parsed.toString().slice(0, 400);
+    }
+  } catch {
+  }
+  return "";
+}
+var SAFE_RASTER_LOGO_DATA_REGEX = /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+function sanitizeSafeLogoUrl(raw) {
+  const val = String(raw ?? "").trim();
+  if (!val) return "";
+  if (val.startsWith("data:")) {
+    if (val.length <= 55e4 && SAFE_RASTER_LOGO_DATA_REGEX.test(val)) {
+      return val;
+    }
+    return "";
+  }
+  if (val.startsWith("/") && !val.startsWith("//")) return val.slice(0, 300);
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
       return parsed.toString().slice(0, 400);
     }
   } catch {
@@ -2086,7 +2109,115 @@ async function startServer() {
       }
     });
   });
-  app.post("/api/website/demo-request", (req, res) => {
+  const DEFAULT_CONTACT_TO_EMAIL = "sales@assistuindia.com";
+  const STRICT_EMAIL_REGEX = /^[^\s@<>,"'\\]+@[^\s@<>,"'\\]+\.[^\s@<>,"'\\]{2,}$/;
+  function escapeEmailHtml(value) {
+    return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function sanitizeEmailHeader(value, maxLen = 180) {
+    return value.replace(/[\r\n\t\x00-\x1f\x7f]+/g, " ").trim().slice(0, maxLen);
+  }
+  function resolveContactRecipient() {
+    const configured = sanitizeEmailHeader(String(process.env.CONTACT_TO_EMAIL || ""), 160).toLowerCase();
+    return STRICT_EMAIL_REGEX.test(configured) ? configured : DEFAULT_CONTACT_TO_EMAIL;
+  }
+  async function sendContactNotificationEmail(entry) {
+    const recipient = resolveContactRecipient();
+    const smtpHost = sanitizeEmailHeader(String(process.env.SMTP_HOST || ""), 200);
+    const smtpUser = sanitizeEmailHeader(String(process.env.SMTP_USER || ""), 200);
+    const smtpPass = String(process.env.SMTP_PASS || "");
+    if (!smtpHost || !smtpUser || !smtpPass) {
+      console.warn(
+        `[Assist CRM] Contact enquiry ${entry.id} saved, but SMTP_HOST/SMTP_USER/SMTP_PASS are not configured for outbound mail to ${recipient}.`
+      );
+      return { status: "not_configured", recipient };
+    }
+    const parsedPort = Number(process.env.SMTP_PORT);
+    const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 465;
+    const rawSecure = String(process.env.SMTP_SECURE || "").trim().toLowerCase();
+    const smtpSecure = rawSecure ? rawSecure === "true" || rawSecure === "1" : smtpPort === 465;
+    const configuredFrom = sanitizeEmailHeader(String(process.env.SMTP_FROM || ""), 200);
+    const fromHeader = configuredFrom || `"Assist CRM Website" <${smtpUser}>`;
+    const safeName = sanitizeEmailHeader(entry.name, 120);
+    const safeAgency = sanitizeEmailHeader(entry.agencyName, 160);
+    const safeEmail = sanitizeEmailHeader(entry.email, 160);
+    const safePhone = sanitizeEmailHeader(entry.phone, 40);
+    const safeTeamSize = sanitizeEmailHeader(entry.teamSize, 60);
+    const safeSource = sanitizeEmailHeader(entry.sourcePage || "Website Contact Form", 80);
+    const subject = sanitizeEmailHeader(
+      `[Assist CRM Enquiry] ${safeName} \u2013 ${safeAgency}`,
+      200
+    );
+    const textBody = [
+      "New Contact / Demo Enquiry from Assist CRM Website",
+      "--------------------------------------------------",
+      `Request ID : ${entry.id}`,
+      `Source     : ${safeSource}`,
+      `Full Name  : ${safeName}`,
+      `Agency     : ${safeAgency}`,
+      `Work Email : ${safeEmail}`,
+      `Phone      : ${safePhone}`,
+      `Team Size  : ${safeTeamSize}`,
+      `Submitted  : ${entry.createdAt}`,
+      "",
+      "Message:",
+      entry.message || "(No additional message provided)"
+    ].join("\n");
+    const htmlBody = `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1f2421; max-width: 620px; margin: 0 auto; border: 1px solid #e5e2dc; border-radius: 12px; overflow: hidden;">
+        <div style="background: #1f2421; color: #ffffff; padding: 20px 24px;">
+          <div style="font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #f5b971;">Assist CRM 4Travel Agent</div>
+          <h2 style="margin: 6px 0 0; font-size: 20px; font-weight: 600;">New Website Contact Enquiry</h2>
+        </div>
+        <div style="padding: 24px; background: #ffffff;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+            <tr><td style="padding: 8px 0; color: #5c635f; width: 140px;"><strong>Full Name</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safeName)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Travel Agency</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safeAgency)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Work Email</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safeEmail)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Phone / WhatsApp</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safePhone)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Team Size</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safeTeamSize)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Source Form</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(safeSource)}</td></tr>
+            <tr><td style="padding: 8px 0; color: #5c635f;"><strong>Submitted At</strong></td><td style="padding: 8px 0;">${escapeEmailHtml(entry.createdAt)}</td></tr>
+          </table>
+          <div style="margin-top: 18px; padding: 14px 16px; background: #faf8f4; border: 1px solid #e5e2dc; border-radius: 8px;">
+            <div style="font-size: 12px; font-weight: 600; color: #5c635f; margin-bottom: 6px;">Message</div>
+            <div style="font-size: 14px; line-height: 1.6; white-space: pre-wrap;">${escapeEmailHtml(entry.message || "No additional message provided.")}</div>
+          </div>
+          <p style="margin-top: 18px; font-size: 12px; color: #6c736f;">
+            Reference ID: ${escapeEmailHtml(entry.id)} \xB7 Reply directly to this email to respond to ${escapeEmailHtml(safeName)}.
+          </p>
+        </div>
+      </div>
+    `;
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass
+        },
+        connectionTimeout: 1e4,
+        greetingTimeout: 1e4,
+        socketTimeout: 15e3
+      });
+      await transporter.sendMail({
+        from: fromHeader,
+        to: recipient,
+        replyTo: STRICT_EMAIL_REGEX.test(safeEmail) ? safeEmail : void 0,
+        subject,
+        text: textBody,
+        html: htmlBody
+      });
+      return { status: "sent", recipient };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "SMTP send error";
+      console.error(`[Assist CRM] Failed to send contact email to ${recipient}: ${errMsg}`);
+      return { status: "failed", recipient };
+    }
+  }
+  app.post("/api/website/demo-request", async (req, res) => {
     if (String(req.body?.website || "").trim() !== "") {
       res.json({ ok: true });
       return;
@@ -2100,13 +2231,15 @@ async function startServer() {
       });
       return;
     }
-    const name = String(req.body?.name || "").trim().slice(0, 120);
-    const agencyName = String(req.body?.agencyName || "").trim().slice(0, 160);
-    const email = String(req.body?.email || "").trim().toLowerCase().slice(0, 160);
-    const phone = String(req.body?.phone || "").trim().slice(0, 40);
-    const teamSize = String(req.body?.teamSize || "1\u20135 staff").trim().slice(0, 60);
-    const message = String(req.body?.message || "").trim().slice(0, 1500);
-    if (!name || !email || !email.includes("@") || !phone) {
+    const name = sanitizeEmailHeader(String(req.body?.name || ""), 120);
+    const agencyName = sanitizeEmailHeader(String(req.body?.agencyName || ""), 160);
+    const email = sanitizeEmailHeader(String(req.body?.email || ""), 160).toLowerCase();
+    const phone = sanitizeEmailHeader(String(req.body?.phone || ""), 40);
+    const teamSize = sanitizeEmailHeader(String(req.body?.teamSize || "1\u20135 staff"), 60) || "1\u20135 staff";
+    const message = String(req.body?.message || "").replace(/\x00/g, "").trim().slice(0, 1500);
+    const rawSource = sanitizeEmailHeader(String(req.body?.sourcePage || ""), 60);
+    const sourcePage = rawSource === "Contact Page" || rawSource === "Home Page" ? rawSource : "Website Contact Form";
+    if (!name || !STRICT_EMAIL_REGEX.test(email) || !phone) {
       res.status(400).json({ error: "Name, valid work email, and phone number are required." });
       return;
     }
@@ -2120,12 +2253,19 @@ async function startServer() {
       phone,
       teamSize,
       message,
+      sourcePage,
+      emailSentTo: resolveContactRecipient(),
+      emailDeliveryStatus: "not_configured",
       status: "new",
       createdAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     websiteDemoRequests = [entry, ...websiteDemoRequests].slice(0, 200);
     persistWebsiteCmsStore();
-    res.json({ ok: true, id: entry.id });
+    const delivery = await sendContactNotificationEmail(entry);
+    entry.emailSentTo = delivery.recipient;
+    entry.emailDeliveryStatus = delivery.status;
+    persistWebsiteCmsStore();
+    res.json({ ok: true, id: entry.id, emailSent: delivery.status === "sent" });
   });
   app.get(
     "/api/website/admin/cms",
@@ -2172,6 +2312,8 @@ async function startServer() {
       websiteCmsStore = {
         ...prev,
         brandName: String(incoming.brandName ?? prev.brandName).trim().slice(0, 100) || defaults.brandName,
+        logoUrl: incoming.logoUrl !== void 0 ? sanitizeSafeLogoUrl(incoming.logoUrl) : sanitizeSafeLogoUrl(prev.logoUrl),
+        brandTagline: incoming.brandTagline !== void 0 ? String(incoming.brandTagline ?? "").trim().slice(0, 140) : String(prev.brandTagline ?? defaults.brandTagline ?? "").trim().slice(0, 140),
         headerCtaLabel: String(incoming.headerCtaLabel ?? prev.headerCtaLabel).trim().slice(0, 40) || defaults.headerCtaLabel,
         headerCtaUrl: sanitizeSafeUrlString(incoming.headerCtaUrl ?? prev.headerCtaUrl) || "/contact",
         hero: safeHero,

@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Menu, PenSquare, X } from 'lucide-react';
 import { useWebsiteCms } from '../../context/WebsiteCmsContext';
 import { useAuth } from '../../context/AuthContext';
-import { resolveWebsiteMediaUrl, sanitizeSafeHref } from '../../utils/websiteMedia';
+import { resolveWebsiteMediaUrl, sanitizeSafeHref, sanitizeSafeLogoUrl } from '../../utils/websiteMedia';
 
 export const EditorialImage: React.FC<{
   src?: string;
@@ -114,6 +114,14 @@ export const WebsiteLayout: React.FC = () => {
   const { superAdminUser } = useAuth();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  const safeLogoUrl = sanitizeSafeLogoUrl(cms.logoUrl);
+  const brandTagline = String(cms.brandTagline || '').trim();
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [safeLogoUrl]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -134,14 +142,31 @@ export const WebsiteLayout: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col bg-paper text-ink">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 h-16 bg-paper/95 backdrop-blur-sm border-b border-ink/10">
-        <div className="max-w-[1280px] mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+      <header className="sticky top-0 z-40 min-h-[4.5rem] py-2 bg-paper/95 backdrop-blur-sm border-b border-ink/10 flex items-center">
+        <div className="max-w-[1280px] w-full mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6">
+          {/* Zone 1: Brand logo (or wordmark) with editable one-liner below */}
           <Link
             to="/"
-            className="font-display text-lg font-semibold tracking-tight text-ink whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marigold rounded"
+            className="flex flex-col items-start justify-center min-w-0 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-marigold rounded"
           >
-            {cms.brandName}
+            {safeLogoUrl && !logoFailed ? (
+              <img
+                src={safeLogoUrl}
+                alt={cms.brandName}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className="h-8 sm:h-9 w-auto max-w-[190px] object-contain object-left"
+              />
+            ) : (
+              <span className="font-display text-lg font-semibold tracking-tight text-ink whitespace-nowrap leading-tight">
+                {cms.brandName}
+              </span>
+            )}
+            {brandTagline && (
+              <span className="text-[11px] leading-tight font-medium text-slate-ink mt-0.5 truncate max-w-[220px] sm:max-w-[280px]">
+                {brandTagline}
+              </span>
+            )}
           </Link>
 
           {/* Zone 2: 5 clean single-line text navigation links */}
@@ -233,7 +258,23 @@ export const WebsiteLayout: React.FC = () => {
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-14">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-10 pb-10 border-b border-white/10">
             <div className="md:col-span-5 space-y-3">
-              <div className="font-display text-xl font-semibold text-white">{cms.brandName}</div>
+              <div className="flex flex-col items-start">
+                {safeLogoUrl && !logoFailed ? (
+                  <div className="inline-flex items-center bg-white/95 px-2.5 py-1.5 rounded-lg">
+                    <img
+                      src={safeLogoUrl}
+                      alt={cms.brandName}
+                      referrerPolicy="no-referrer"
+                      className="h-8 w-auto max-w-[180px] object-contain object-left"
+                    />
+                  </div>
+                ) : (
+                  <div className="font-display text-xl font-semibold text-white">{cms.brandName}</div>
+                )}
+                {brandTagline && (
+                  <div className="text-xs font-medium text-marigold-soft mt-1.5">{brandTagline}</div>
+                )}
+              </div>
               <p className="text-sm text-white/70 leading-relaxed max-w-md">{cms.footer.summary}</p>
             </div>
 

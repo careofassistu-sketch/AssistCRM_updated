@@ -59,3 +59,32 @@ export function sanitizeSafeHref(value?: string, fallback = '/contact'): string 
   }
   return fallback;
 }
+
+const SAFE_RASTER_DATA_IMAGE_REGEX =
+  /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+/**
+ * Validates website logo URLs safely: allows relative paths, http(s) URLs, or raster
+ * PNG/JPEG/WebP base64 data URLs (blocks SVG/HTML/javascript payloads).
+ */
+export function sanitizeSafeLogoUrl(value?: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('data:')) {
+    if (raw.length <= 550_000 && SAFE_RASTER_DATA_IMAGE_REGEX.test(raw)) {
+      return raw;
+    }
+    return '';
+  }
+  if (raw.startsWith('/') && !raw.startsWith('//')) return raw.slice(0, 300);
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 400);
+    }
+  } catch {
+    // Reject invalid URLs
+  }
+  return '';
+}
+

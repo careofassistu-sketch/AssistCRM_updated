@@ -110,12 +110,17 @@ export interface WebsiteDemoRequest {
   phone: string;
   teamSize: string;
   message: string;
+  sourcePage?: string;
+  emailSentTo?: string;
+  emailDeliveryStatus?: 'sent' | 'failed' | 'not_configured';
   status: 'new' | 'contacted' | 'scheduled';
   createdAt: string;
 }
 
 export interface WebsiteCmsData {
   brandName: string;
+  logoUrl?: string;
+  brandTagline?: string;
   headerCtaLabel: string;
   headerCtaUrl: string;
   hero: {

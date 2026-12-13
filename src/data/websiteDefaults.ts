@@ -4,6 +4,8 @@ export function createDefaultWebsiteCms(): WebsiteCmsData {
   const now = new Date().toISOString();
   return {
     brandName: 'Assist CRM 4Travel Agent',
+    logoUrl: '',
+    brandTagline: 'Complete Operations CRM for Travel Agencies',
     headerCtaLabel: 'Book a Demo',
     headerCtaUrl: '/contact',
     hero: {
@@ -301,7 +303,7 @@ export function createDefaultWebsiteCms(): WebsiteCmsData {
       heading: 'Schedule a walkthrough tailored to your travel agency.',
       intro:
         'Tell us about your team size and destinations. We will walk you through a live workspace with your own itinerary and billing workflow.',
-      email: 'sales@assistcrm4travel.com',
+      email: 'sales@assistuindia.com',
       phone: '+91 98160 44210',
       whatsapp: '+91 98160 44210',
       officeAddress: 'Assist CRM Solutions, Sector 17 Plaza, Chandigarh & Remote Support Pan-India',

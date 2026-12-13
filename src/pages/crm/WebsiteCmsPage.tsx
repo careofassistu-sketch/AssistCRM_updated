@@ -11,6 +11,7 @@ import {
   Save,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -22,7 +23,7 @@ import type {
   WebsiteDemoRequest,
   WebsitePageKey,
 } from '../../types/website';
-import { WEBSITE_MEDIA_LIBRARY } from '../../utils/websiteMedia';
+import { sanitizeSafeLogoUrl, WEBSITE_MEDIA_LIBRARY } from '../../utils/websiteMedia';
 import { SeoEditorFields } from '../../components/cms/SeoEditorFields';
 import { StructuredArticleContent } from '../../components/website/WebsiteLayout';
 
@@ -169,6 +170,71 @@ export const WebsiteCmsPage: React.FC = () => {
     }
     setDraft(res.cms);
     flashNotice('Website content and SEO settings saved and published live.');
+  };
+
+  const [logoUploadError, setLogoUploadError] = useState<string | null>(null);
+
+  const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoUploadError(null);
+
+    const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+    if (!allowedTypes.includes(file.type)) {
+      setLogoUploadError('Please upload a PNG, JPG, or WebP logo image.');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setLogoUploadError('Logo file must be 2 MB or smaller.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const rawDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!rawDataUrl) {
+        setLogoUploadError('Could not read logo file.');
+        return;
+      }
+
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 480;
+        const maxHeight = 160;
+        const scale = Math.min(1, maxWidth / Math.max(1, img.width), maxHeight / Math.max(1, img.height));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setLogoUploadError('Browser canvas is unavailable for image processing.');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const outputType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+        const optimized =
+          outputType === 'image/jpeg'
+            ? canvas.toDataURL('image/jpeg', 0.9)
+            : canvas.toDataURL('image/png');
+        const safeUrl = sanitizeSafeLogoUrl(optimized);
+        if (!safeUrl) {
+          setLogoUploadError('Processed logo is too large. Please use a smaller PNG/WebP image.');
+          return;
+        }
+        setDraft((prev) => ({ ...prev, logoUrl: safeUrl }));
+      };
+      img.onerror = () => {
+        setLogoUploadError('Invalid image file. Please select a valid PNG, JPG, or WebP image.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.onerror = () => {
+      setLogoUploadError('Failed to read the selected logo file.');
+    };
+    reader.readAsDataURL(file);
   };
 
   const openNewBlog = () => {
@@ -418,11 +484,122 @@ export const WebsiteCmsPage: React.FC = () => {
             {contentSection === 'hero' && (
               <div className="space-y-4">
                 <h2 className="font-display text-lg font-semibold text-ink">
-                  Brand, Top Bar CTA &amp; Hero Section
+                  Brand Logo, One-Liner, Top Bar CTA &amp; Hero Section
                 </h2>
+
+                {/* Website Logo & One-Liner Editor */}
+                <div className="p-4 rounded-xl border border-ink/12 bg-paper/50 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-semibold text-ink">Website Logo &amp; One-Liner</div>
+                      <p className="text-[11px] text-slate-ink mt-0.5">
+                        Upload your logo (PNG, JPG, or WebP) or paste an image URL, and customize the one-liner displayed right below it in the header and footer.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-ink hover:bg-ink-soft text-white font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Upload Logo</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handleLogoFileUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      {draft.logoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLogoUploadError(null);
+                            setDraft({ ...draft, logoUrl: '' });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 font-semibold"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remove Logo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {logoUploadError && (
+                    <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px]">
+                      {logoUploadError}
+                    </div>
+                  )}
+
+                  {/* Live Header Brand Preview */}
+                  <div className="p-3.5 rounded-lg bg-paper border border-ink/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-col items-start">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-ink mb-1.5">
+                        Live Header Preview
+                      </span>
+                      {sanitizeSafeLogoUrl(draft.logoUrl) ? (
+                        <img
+                          src={sanitizeSafeLogoUrl(draft.logoUrl)}
+                          alt={draft.brandName}
+                          className="h-9 w-auto max-w-[190px] object-contain object-left"
+                        />
+                      ) : (
+                        <span className="font-display text-lg font-semibold tracking-tight text-ink leading-tight">
+                          {draft.brandName || 'Assist CRM 4Travel Agent'}
+                        </span>
+                      )}
+                      {String(draft.brandTagline || '').trim() && (
+                        <span className="text-[11px] font-medium text-slate-ink mt-0.5">
+                          {draft.brandTagline}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-slate-ink">
+                      Click <strong>Save &amp; Publish Changes</strong> above to make this live.
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-semibold text-ink mb-1">
+                        One-Liner Below Logo
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={draft.brandTagline || ''}
+                        onChange={(e) => setDraft({ ...draft, brandTagline: e.target.value })}
+                        placeholder="e.g. Complete Operations CRM for Travel Agencies"
+                        className="w-full px-3 py-2 border border-ink/20 rounded-lg bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-ink mb-1">
+                        Logo Image URL (or Upload above)
+                      </label>
+                      <input
+                        type="text"
+                        value={
+                          draft.logoUrl?.startsWith('data:image/')
+                            ? ''
+                            : draft.logoUrl || ''
+                        }
+                        onChange={(e) => {
+                          setLogoUploadError(null);
+                          setDraft({ ...draft, logoUrl: e.target.value });
+                        }}
+                        placeholder={
+                          draft.logoUrl?.startsWith('data:image/')
+                            ? 'Uploaded logo active (paste URL here to replace)'
+                            : 'https://yourdomain.com/logo.png'
+                        }
+                        className="w-full px-3 py-2 font-mono border border-ink/20 rounded-lg bg-white"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
-                    <label className="block font-semibold text-ink mb-1">Brand Name</label>
+                    <label className="block font-semibold text-ink mb-1">Brand Name (Alt &amp; Fallback)</label>
                     <input
                       type="text"
                       value={draft.brandName}
