@@ -22,6 +22,11 @@ import {
 import { useCrm } from '../context/CrmContext';
 import { useAuth } from '../context/AuthContext';
 import { PermissionKey } from '../types/crm';
+import {
+  buildAgencyEnquiryPath,
+  buildAgencyLoginPath,
+  getCompanyPortalCode,
+} from '../utils/tenantCode';
 
 interface NavItem {
   to: string;
@@ -62,6 +67,7 @@ export const Layout: React.FC = () => {
     ) {
       setActiveEmployee(agencyUser.employeeId, {
         companyId: agencyUser.companyId,
+        portalCode: agencyUser.portalCode,
         companyName: agencyUser.companyName,
         email: agencyUser.email,
         name: agencyUser.name,
@@ -90,9 +96,9 @@ export const Layout: React.FC = () => {
   }, [drawerOpen]);
 
   const handleLogout = async () => {
-    const companyId = activeCompany.id;
+    const portalCode = getCompanyPortalCode(activeCompany);
     await logoutAgency();
-    navigate(`/login?company=${companyId}`, { replace: true });
+    navigate(buildAgencyLoginPath(portalCode), { replace: true });
   };
 
   const companyLeads = state.leads.filter((l) => l.companyId === activeCompany.id);
@@ -214,7 +220,7 @@ export const Layout: React.FC = () => {
           </div>
           <div className="space-y-0.5">
             <a
-              href={`/enquiry?company=${activeCompany.id}`}
+              href={buildAgencyEnquiryPath(getCompanyPortalCode(activeCompany))}
               target="_blank"
               rel="noopener noreferrer"
               className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] font-medium text-white/75 hover:text-white hover:bg-white/8 transition-colors"

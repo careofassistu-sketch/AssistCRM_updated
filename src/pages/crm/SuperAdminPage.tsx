@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Copy, Database, Download, KeyRound, Plus, Server, Upload, X } from 'lucide-react';
+import { BookOpen, CheckCircle2, Copy, Database, Download, KeyRound, Plus, Server, Upload, X } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { useAuth } from '../../context/AuthContext';
 import { MarketplaceTier } from '../../types/crm';
@@ -9,6 +9,15 @@ import {
   parseJsonBackupForRestore,
   triggerFileDownload,
 } from '../../utils/databaseBackup';
+import {
+  downloadTrainingGuideMarkdown,
+  downloadTrainingGuideWordDoc,
+} from '../../utils/trainingGuideDownload';
+import {
+  buildAgencyEnquiryPath,
+  buildAgencyLoginPath,
+  getCompanyPortalCode,
+} from '../../utils/tenantCode';
 
 export const SuperAdminPage: React.FC = () => {
   const { state, updateCompanySettings, createCompany, restoreFromBackup } = useCrm();
@@ -26,6 +35,7 @@ export const SuperAdminPage: React.FC = () => {
         name: emp.name,
         employeeId: emp.id,
         companyId: comp.id,
+        portalCode: getCompanyPortalCode(comp),
         companyName: comp.name,
         roleId: emp.roleId,
         roleName: role?.name ?? 'Staff',
@@ -39,6 +49,7 @@ export const SuperAdminPage: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [lastProvisioned, setLastProvisioned] = useState<{
     id: number;
+    portalCode: string;
     name: string;
     email: string;
   } | null>(null);
@@ -46,6 +57,7 @@ export const SuperAdminPage: React.FC = () => {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [passwordModal, setPasswordModal] = useState<{
     companyId: number;
+    portalCode: string;
     companyName: string;
     email: string;
     name: string;
@@ -186,12 +198,15 @@ export const SuperAdminPage: React.FC = () => {
       rankOrder: form.rankOrder,
     });
 
+    const createdPortalCode = getCompanyPortalCode(created);
+
     const reg = await registerStaffCredential({
       email: created.email,
       name: adminEmployee.name,
       password: form.adminPassword.trim() || undefined,
       employeeId: adminEmployee.id,
       companyId: created.id,
+      portalCode: createdPortalCode,
       companyName: created.name,
       roleId: adminRole.id,
       roleName: adminRole.name,
@@ -205,13 +220,18 @@ export const SuperAdminPage: React.FC = () => {
       );
     }
 
-    setLastProvisioned({ id: created.id, name: created.name, email: created.email });
+    setLastProvisioned({
+      id: created.id,
+      portalCode: createdPortalCode,
+      name: created.name,
+      email: created.email,
+    });
     setNotice(
-      `Tenant "${created.name}" provisioned (#${created.id}). ${
+      `Tenant "${created.name}" provisioned. ${
         form.adminPassword.trim()
           ? 'Admin login password saved on server.'
           : 'Admin can choose a password on first sign-in or you can click Set Password below.'
-      } Share the dedicated Login URL and Client Enquiry URL below.`
+      } Share the masked Login URL and Client Enquiry URL below.`
     );
     setModalOpen(false);
     setForm({
@@ -244,6 +264,7 @@ export const SuperAdminPage: React.FC = () => {
       password: pwd,
       employeeId: passwordModal.employeeId,
       companyId: passwordModal.companyId,
+      portalCode: passwordModal.portalCode,
       companyName: passwordModal.companyName,
       roleId: passwordModal.roleId,
       roleName: passwordModal.roleName,
@@ -255,7 +276,7 @@ export const SuperAdminPage: React.FC = () => {
       return;
     }
     setNotice(
-      `Login password updated for ${passwordModal.companyName} (${passwordModal.email}). They can now sign in at /login?company=${passwordModal.companyId}.`
+      `Login password updated for ${passwordModal.companyName} (${passwordModal.email}). They can now sign in at ${buildAgencyLoginPath(passwordModal.portalCode)}.`
     );
     setPasswordModal(null);
     setNewAdminPassword('');
@@ -362,7 +383,8 @@ export const SuperAdminPage: React.FC = () => {
                     Agent Login URL ({lastProvisioned.email})
                   </div>
                   <div className="font-mono text-[11px] truncate">
-                    {origin}/login?company={lastProvisioned.id}
+                    {origin}
+                    {buildAgencyLoginPath(lastProvisioned.portalCode)}
                   </div>
                 </div>
                 <button
@@ -370,7 +392,7 @@ export const SuperAdminPage: React.FC = () => {
                   onClick={() =>
                     copyText(
                       `new-login-${lastProvisioned.id}`,
-                      `${origin}/login?company=${lastProvisioned.id}`
+                      `${origin}${buildAgencyLoginPath(lastProvisioned.portalCode)}`
                     )
                   }
                   className="px-2.5 py-1 rounded-md border border-ink/15 hover:bg-paper text-[11px] font-medium shrink-0 inline-flex items-center gap-1"
@@ -385,7 +407,8 @@ export const SuperAdminPage: React.FC = () => {
                     Client Website Enquiry Form URL
                   </div>
                   <div className="font-mono text-[11px] truncate">
-                    {origin}/enquiry?company={lastProvisioned.id}
+                    {origin}
+                    {buildAgencyEnquiryPath(lastProvisioned.portalCode)}
                   </div>
                 </div>
                 <button
@@ -393,7 +416,7 @@ export const SuperAdminPage: React.FC = () => {
                   onClick={() =>
                     copyText(
                       `new-enq-${lastProvisioned.id}`,
-                      `${origin}/enquiry?company=${lastProvisioned.id}`
+                      `${origin}${buildAgencyEnquiryPath(lastProvisioned.portalCode)}`
                     )
                   }
                   className="px-2.5 py-1 rounded-md border border-ink/15 hover:bg-paper text-[11px] font-medium shrink-0 inline-flex items-center gap-1"
@@ -423,8 +446,11 @@ export const SuperAdminPage: React.FC = () => {
             {state.companies.map((comp) => {
               const pkgCount = state.packages.filter((p) => p.companyId === comp.id).length;
               const staffCount = state.employees.filter((e) => e.companyId === comp.id).length;
-              const loginUrl = `${origin}/login?company=${comp.id}`;
-              const enquiryUrl = `${origin}/enquiry?company=${comp.id}`;
+              const portalCode = getCompanyPortalCode(comp);
+              const loginPath = buildAgencyLoginPath(portalCode);
+              const enquiryPath = buildAgencyEnquiryPath(portalCode);
+              const loginUrl = `${origin}${loginPath}`;
+              const enquiryUrl = `${origin}${enquiryPath}`;
               return (
                 <tr key={comp.id} className="hover:bg-paper/40">
                   <td className="py-3.5 px-4">
@@ -444,7 +470,7 @@ export const SuperAdminPage: React.FC = () => {
                         <Copy className="w-3 h-3 text-marigold-deep" />
                         {copiedKey === `login-${comp.id}`
                           ? 'Copied Login URL'
-                          : `Login: /login?company=${comp.id}`}
+                          : `Login: ${loginPath}`}
                       </button>
                       <button
                         type="button"
@@ -455,7 +481,7 @@ export const SuperAdminPage: React.FC = () => {
                         <Copy className="w-3 h-3 text-pine" />
                         {copiedKey === `enq-${comp.id}`
                           ? 'Copied Enquiry URL'
-                          : `Enquiry: /enquiry?company=${comp.id}`}
+                          : `Enquiry: ${enquiryPath}`}
                       </button>
                     </div>
                   </td>
@@ -532,6 +558,7 @@ export const SuperAdminPage: React.FC = () => {
                           setNewAdminPassword('');
                           setPasswordModal({
                             companyId: comp.id,
+                            portalCode,
                             companyName: comp.name,
                             email: adminEmp?.email ?? comp.email,
                             name: adminEmp?.name ?? `${comp.name} Admin`,
@@ -612,6 +639,45 @@ export const SuperAdminPage: React.FC = () => {
               className="hidden"
             />
           </label>
+        </div>
+      </div>
+
+      {/* Module-Wise Training & Workflow Manual Card */}
+      <div className="bg-white border border-ink/12 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div className="space-y-1.5 max-w-2xl">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-ink">
+            <BookOpen className="w-4 h-4 text-marigold-deep" />
+            Module-Wise Workflow &amp; Staff Training Manual (16 Modules · SOPs · Exercises)
+          </div>
+          <p className="text-xs text-slate-ink leading-relaxed">
+            Download the complete training guide covering every module, role permission matrix, room/booking/EMI calculation formulas, hands-on trainer exercises, a 4-session curriculum, and daily desk SOP checklists—available as an editable Word document (<span className="font-mono">.doc</span>) or Markdown (<span className="font-mono">.md</span>).
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              downloadTrainingGuideWordDoc();
+              setNotice('Training manual downloaded as Word document (Assist-CRM-Training-Workflow-Guide.doc).');
+              setTimeout(() => setNotice(null), 6000);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-marigold hover:bg-marigold-deep text-white text-xs font-semibold"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download Word (.doc)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              downloadTrainingGuideMarkdown();
+              setNotice('Training manual downloaded as Markdown (Assist-CRM-Training-Workflow-Guide.md).');
+              setTimeout(() => setNotice(null), 6000);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-ink/20 bg-paper hover:bg-paper-warm text-ink text-xs font-semibold"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-ink" />
+            Download Markdown (.md)
+          </button>
         </div>
       </div>
 
@@ -790,8 +856,9 @@ export const SuperAdminPage: React.FC = () => {
                   #{passwordModal.companyId} · {passwordModal.companyName}
                 </div>
                 <div className="font-mono text-slate-ink">{passwordModal.email}</div>
-                <div className="font-mono text-[11px] text-pine">
-                  Login URL: {origin}/login?company={passwordModal.companyId}
+                <div className="font-mono text-[11px] text-pine break-all">
+                  Login URL: {origin}
+                  {buildAgencyLoginPath(passwordModal.portalCode)}
                 </div>
               </div>
               <div>

@@ -7,6 +7,7 @@ export interface AgencySessionUser {
   name: string;
   employeeId: number;
   companyId: number;
+  portalCode?: string;
   roleId: number;
   roleName: string;
   companyName: string;
@@ -19,7 +20,7 @@ export interface SuperAdminSessionUser {
 }
 
 export interface TenantPublicInfo {
-  companyId: number;
+  portalCode: string;
   companyName: string;
 }
 
@@ -48,16 +49,16 @@ interface AuthContextValue {
   superAdminToken: string | null;
   superAdminUser: SuperAdminSessionUser | null;
 
-  fetchTenantInfo: (companyId: number) => Promise<TenantPublicInfo | null>;
+  fetchTenantInfo: (query: { portalCode?: string; companyId?: number }) => Promise<TenantPublicInfo | null>;
   loginAgency: (
     email: string,
     password: string,
-    companyId?: number
+    portalCode?: string
   ) => Promise<{ ok: boolean; error?: string; needsClaim?: boolean; user?: AgencySessionUser }>;
   claimAgencyPassword: (
     email: string,
     password: string,
-    companyId?: number
+    portalCode?: string
   ) => Promise<{ ok: boolean; error?: string; user?: AgencySessionUser }>;
   logoutAgency: () => Promise<void>;
 
@@ -80,6 +81,7 @@ interface AuthContextValue {
     password?: string;
     employeeId: number;
     companyId: number;
+    portalCode?: string;
     companyName: string;
     roleId: number;
     roleName: string;
@@ -109,9 +111,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [superAdminToken, setSuperAdminToken] = useState<string | null>(null);
   const [superAdminUser, setSuperAdminUser] = useState<SuperAdminSessionUser | null>(null);
 
-  const fetchTenantInfo = async (companyId: number): Promise<TenantPublicInfo | null> => {
+  const fetchTenantInfo = async (query: {
+    portalCode?: string;
+    companyId?: number;
+  }): Promise<TenantPublicInfo | null> => {
     try {
-      const res = await fetch(`/api/auth/agency/tenant?company=${encodeURIComponent(String(companyId))}`);
+      const qs = query.portalCode
+        ? `portal=${encodeURIComponent(query.portalCode)}`
+        : query.companyId
+        ? `company=${encodeURIComponent(String(query.companyId))}`
+        : '';
+      if (!qs) return null;
+      const res = await fetch(`/api/auth/agency/tenant?${qs}`);
       if (!res.ok) return null;
       return (await res.json()) as TenantPublicInfo;
     } catch {
@@ -119,12 +130,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginAgency: AuthContextValue['loginAgency'] = async (email, password, companyId) => {
+  const loginAgency: AuthContextValue['loginAgency'] = async (email, password, portalCode) => {
     try {
       const res = await fetch('/api/auth/agency/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, companyId }),
+        body: JSON.stringify({ email, password, portalCode }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -144,13 +155,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const claimAgencyPassword: AuthContextValue['claimAgencyPassword'] = async (
     email,
     password,
-    companyId
+    portalCode
   ) => {
     try {
       const res = await fetch('/api/auth/agency/claim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, companyId }),
+        body: JSON.stringify({ email, password, portalCode }),
       });
       const data = await res.json();
       if (!res.ok) {

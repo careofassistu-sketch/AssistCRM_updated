@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Code2, Copy, Database, Download, Link2, Send } from 'lucide-react';
+import { BookOpen, CheckCircle2, Code2, Copy, Database, Download, Link2, Send } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { formatDateTimeIN } from '../../utils/calculations';
 import {
@@ -7,6 +7,15 @@ import {
   generateMySqlBackupSql,
   triggerFileDownload,
 } from '../../utils/databaseBackup';
+import {
+  downloadTrainingGuideMarkdown,
+  downloadTrainingGuideWordDoc,
+} from '../../utils/trainingGuideDownload';
+import {
+  buildAgencyEnquiryPath,
+  buildAgencyLoginPath,
+  getCompanyPortalCode,
+} from '../../utils/tenantCode';
 
 export const SettingsPage: React.FC = () => {
   const { state, activeCompany, updateCompanySettings, simulateIncomingWebhook } = useCrm();
@@ -17,9 +26,10 @@ export const SettingsPage: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const agencyLoginUrl = `${origin}/login?company=${activeCompany.id}`;
-  const agencyEnquiryUrl = `${origin}/enquiry?company=${activeCompany.id}`;
-  const embedSnippet = `<!-- ${activeCompany.name} — Client Enquiry Form Embed (Company #${activeCompany.id}) -->
+  const portalCode = getCompanyPortalCode(activeCompany);
+  const agencyLoginUrl = `${origin}${buildAgencyLoginPath(portalCode)}`;
+  const agencyEnquiryUrl = `${origin}${buildAgencyEnquiryPath(portalCode)}`;
+  const embedSnippet = `<!-- ${activeCompany.name} — Private Client Enquiry Form Embed -->
 <iframe
   src="${agencyEnquiryUrl}"
   title="${activeCompany.name} Travel Enquiry Form"
@@ -298,7 +308,7 @@ export const SettingsPage: React.FC = () => {
         <div className="bg-white border border-ink/12 rounded-xl p-5 lg:p-6 space-y-4 max-w-3xl text-xs">
           <div className="flex items-center gap-2 font-display text-sm font-semibold text-ink">
             <Link2 className="w-4 h-4 text-marigold-deep" />
-            <span>Your Private Agency URLs (Company ID #{activeCompany.id})</span>
+            <span>Your Private Agency URLs ({activeCompany.name})</span>
           </div>
           <p className="text-slate-ink">
             Share your dedicated Staff Login URL with your own team and your Website Enquiry Form URL with clients. Enquiries submitted on your link arrive directly in {activeCompany.name}&apos;s Leads Inbox.
@@ -395,6 +405,46 @@ export const SettingsPage: React.FC = () => {
             >
               <Download className="w-3.5 h-3.5 text-marigold-deep" />
               Download Company JSON (.json)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'profile' && (
+        <div className="bg-white border border-ink/12 rounded-xl p-5 lg:p-6 space-y-4 max-w-3xl text-xs">
+          <div className="flex items-center gap-2 font-display text-sm font-semibold text-ink">
+            <BookOpen className="w-4 h-4 text-marigold-deep" />
+            <span>Module-Wise Staff Training &amp; Workflow Guide</span>
+          </div>
+          <p className="text-slate-ink leading-relaxed">
+            Download the complete module-by-module CRM workflow guide with step-by-step operating
+            procedures, role permissions, booking/EMI formulas, and daily checklists to train your
+            agency team.
+          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                downloadTrainingGuideWordDoc();
+                setBackupNotice('Training guide downloaded as Word document (.doc).');
+                setTimeout(() => setBackupNotice(null), 5000);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-marigold hover:bg-marigold-deep text-white font-semibold"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Word Document (.doc)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                downloadTrainingGuideMarkdown();
+                setBackupNotice('Training guide downloaded as Markdown (.md).');
+                setTimeout(() => setBackupNotice(null), 5000);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-ink/20 bg-paper hover:bg-paper-warm text-ink font-semibold"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-ink" />
+              Download Markdown (.md)
             </button>
           </div>
         </div>

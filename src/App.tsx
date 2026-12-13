@@ -71,9 +71,10 @@ export default function App() {
       <CrmProvider>
         <BrowserRouter>
           <Routes>
-            {/* Default entry: Agency Staff Login (supports /login?company=<id> and /company/:companyId/login) */}
+            {/* Default entry: Agency Staff Login (masked /portal/:portalCode/login + legacy redirects) */}
             <Route path="/" element={<Navigate to="/login" replace />} />
             <Route path="/login" element={<AgencyLoginPage />} />
+            <Route path="/portal/:portalCode/login" element={<AgencyLoginPage />} />
             <Route path="/company/:companyId/login" element={<AgencyLoginPage />} />
 
             {/* Isolated Agency CRM Portal (/crm/*) — Role & Company Scoped, NO Super Admin */}
@@ -200,7 +201,8 @@ export default function App() {
             {/* Standalone Public Tour Marketplace PWA (/marketplace/*) */}
             <Route path="/marketplace/*" element={<MarketplaceApp />} />
 
-            {/* Standalone Public Website Enquiry Form (/enquiry?company=<id> and /enquiry/:companyId) */}
+            {/* Standalone Public Website Enquiry Form (masked /portal/:portalCode/enquiry + legacy redirects) */}
+            <Route path="/portal/:portalCode/enquiry" element={<EnquiryFormPage />} />
             <Route path="/enquiry" element={<EnquiryFormPage />} />
             <Route path="/enquiry/:companyId" element={<EnquiryFormPage />} />
 

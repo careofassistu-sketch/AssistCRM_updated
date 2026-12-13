@@ -8,6 +8,11 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import JSZip from 'jszip';
+import {
+  decodeCompanyPortalCode,
+  encodeCompanyPortalCode,
+  sanitizePortalCode,
+} from './src/utils/tenantCode';
 
 function resolvePort(): number {
   const idx = process.argv.indexOf('--port');
@@ -142,10 +147,30 @@ const staffDirectory = new Map<string, StaffDirectoryEntry>([
   ],
 ]);
 
-// Minimal single-tenant metadata registry (only companyId + companyName; never exposes other tenants or staff)
-const tenantRegistry = new Map<number, { companyId: number; companyName: string }>([
-  [1, { companyId: 1, companyName: 'Unique Destination' }],
-  [2, { companyId: 2, companyName: 'Himalayan Trails Co.' }],
+interface TenantRegistryEntry {
+  companyId: number;
+  companyName: string;
+  portalCode: string;
+}
+
+// Minimal single-tenant metadata registry (maps opaque portalCode -> companyId; public endpoint never exposes numeric companyId)
+const tenantRegistry = new Map<number, TenantRegistryEntry>([
+  [
+    1,
+    {
+      companyId: 1,
+      companyName: 'Unique Destination',
+      portalCode: encodeCompanyPortalCode(1),
+    },
+  ],
+  [
+    2,
+    {
+      companyId: 2,
+      companyName: 'Himalayan Trails Co.',
+      portalCode: encodeCompanyPortalCode(2),
+    },
+  ],
 ]);
 
 // Server-side scrypt password hashes keyed by `${companyId}:${email}`
@@ -155,7 +180,7 @@ const revokedJtis = new Set<string>();
 
 interface PersistedAuthStore {
   version: 1;
-  tenants: { companyId: number; companyName: string }[];
+  tenants: TenantRegistryEntry[];
   staff: StaffDirectoryEntry[];
   agencyPasswordHashes: Record<string, StoredPassword>;
   superAdminAccount: { email: string; name: string; passwordHash: StoredPassword } | null;
@@ -182,7 +207,12 @@ function loadAuthStore(): void {
     if (Array.isArray(parsed.tenants)) {
       for (const t of parsed.tenants) {
         if (t && Number.isInteger(t.companyId) && t.companyId > 0 && typeof t.companyName === 'string') {
-          tenantRegistry.set(t.companyId, { companyId: t.companyId, companyName: t.companyName });
+          const portalCode = sanitizePortalCode(t.portalCode) ?? encodeCompanyPortalCode(t.companyId);
+          tenantRegistry.set(t.companyId, {
+            companyId: t.companyId,
+            companyName: t.companyName,
+            portalCode,
+          });
         }
       }
     }
@@ -256,6 +286,38 @@ function persistAuthStore(): void {
   } catch (err) {
     console.warn('Could not persist auth store:', err);
   }
+}
+
+function findTenantByPortalCode(rawCode: unknown): TenantRegistryEntry | null {
+  const code = sanitizePortalCode(rawCode);
+  if (!code) return null;
+  for (const tenant of tenantRegistry.values()) {
+    if (tenant.portalCode.toLowerCase() === code) {
+      return tenant;
+    }
+  }
+  const decodedId = decodeCompanyPortalCode(code);
+  if (decodedId !== null) {
+    return tenantRegistry.get(decodedId) ?? null;
+  }
+  return null;
+}
+
+function resolveCompanyScopeFromBody(body: Record<string, unknown> | undefined): {
+  ok: boolean;
+  companyId?: number;
+} {
+  if (body?.portalCode !== undefined && body?.portalCode !== null && String(body.portalCode).trim() !== '') {
+    const tenant = findTenantByPortalCode(body.portalCode);
+    if (!tenant) return { ok: false };
+    return { ok: true, companyId: tenant.companyId };
+  }
+  if (body?.companyId !== undefined && body?.companyId !== null && String(body.companyId).trim() !== '') {
+    const parsed = Number(body.companyId);
+    if (!Number.isInteger(parsed) || parsed <= 0) return { ok: false };
+    return { ok: true, companyId: parsed };
+  }
+  return { ok: true, companyId: undefined };
 }
 
 function findStaffByScope(email: string, requestedCompanyId?: number): StaffDirectoryEntry[] {
@@ -755,6 +817,21 @@ async function startServer() {
     res.json({ ok: true, mode: IS_PROD ? 'production' : 'development' });
   });
 
+  app.get('/api/docs/training-workflow', (_req: Request, res: Response) => {
+    const guidePath = path.resolve(ROOT_DIR, 'TRAINING_WORKFLOW_GUIDE.md');
+    if (!guidePath.startsWith(ROOT_DIR + path.sep) || !fs.existsSync(guidePath)) {
+      res.status(404).json({ error: 'Training workflow guide not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="Assist-CRM-Training-Workflow-Guide.md"'
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(guidePath);
+  });
+
   // ---------------- SUPER ADMIN AUTH ROUTES (/super-admin/login) ----------------
 
   app.get('/api/auth/super-admin/status', (_req: Request, res: Response) => {
@@ -895,31 +972,42 @@ async function startServer() {
     }
   );
 
-  // ---------------- AGENCY STAFF AUTH ROUTES (/login?company=<id>) ----------------
+  // ---------------- AGENCY STAFF AUTH ROUTES (/portal/<portalCode>/login) ----------------
 
-  // Returns ONLY the single requested company's public name — never lists other companies or staff accounts
+  // Returns ONLY the single requested company's public name and masked portalCode — never exposes numeric companyId or other tenants
   app.get('/api/auth/agency/tenant', (req: Request, res: Response) => {
-    const companyId = Number(req.query.company);
-    if (!Number.isInteger(companyId) || companyId <= 0) {
-      res.status(400).json({ error: 'A valid company ID is required.' });
+    const rawPortal = req.query.portal;
+    let tenant: TenantRegistryEntry | null = null;
+
+    if (typeof rawPortal === 'string' && rawPortal.trim() !== '') {
+      tenant = findTenantByPortalCode(rawPortal);
+    } else if (req.query.company !== undefined) {
+      // Legacy numeric query supported strictly to allow client-side redirect to the masked portal URL
+      const companyId = Number(req.query.company);
+      if (Number.isInteger(companyId) && companyId > 0) {
+        tenant = tenantRegistry.get(companyId) ?? null;
+      }
+    } else {
+      res.status(400).json({ error: 'A valid agency portal code is required.' });
       return;
     }
-    const tenant = tenantRegistry.get(companyId);
+
     if (!tenant) {
       res.status(404).json({ error: 'Company portal not found.' });
       return;
     }
-    res.json({ companyId: tenant.companyId, companyName: tenant.companyName });
+    res.json({ portalCode: tenant.portalCode, companyName: tenant.companyName });
   });
 
   app.post('/api/auth/agency/claim', (req: Request, res: Response) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
-    const requestedCompanyId =
-      req.body?.companyId !== undefined && req.body?.companyId !== null
-        ? Number(req.body.companyId)
-        : undefined;
-    const matches = findStaffByScope(email, requestedCompanyId);
+    const scope = resolveCompanyScopeFromBody(req.body as Record<string, unknown> | undefined);
+    if (!scope.ok) {
+      res.status(401).json({ error: 'Invalid credentials for this company.' });
+      return;
+    }
+    const matches = findStaffByScope(email, scope.companyId);
 
     if (matches.length === 0) {
       res.status(401).json({ error: 'Invalid credentials for this company.' });
@@ -928,7 +1016,7 @@ async function startServer() {
     if (matches.length > 1) {
       res.status(400).json({
         error:
-          'This email is registered under multiple companies. Please sign in using your company login URL (/login?company=ID).',
+          'This email is registered under multiple companies. Please sign in using your dedicated company login URL.',
       });
       return;
     }
@@ -954,6 +1042,8 @@ async function startServer() {
       companyId: entry.companyId,
       roleId: entry.roleId,
     });
+    const portalCode =
+      tenantRegistry.get(entry.companyId)?.portalCode ?? encodeCompanyPortalCode(entry.companyId);
 
     res.json({
       token,
@@ -963,6 +1053,7 @@ async function startServer() {
         name: entry.name,
         employeeId: entry.employeeId,
         companyId: entry.companyId,
+        portalCode,
         roleId: entry.roleId,
         roleName: entry.roleName,
         companyName: entry.companyName,
@@ -973,16 +1064,17 @@ async function startServer() {
   app.post('/api/auth/agency/login', (req: Request, res: Response) => {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
-    const requestedCompanyId =
-      req.body?.companyId !== undefined && req.body?.companyId !== null
-        ? Number(req.body.companyId)
-        : undefined;
+    const scope = resolveCompanyScopeFromBody(req.body as Record<string, unknown> | undefined);
     if (!email || !password) {
       res.status(400).json({ error: 'Work email and password are required.' });
       return;
     }
+    if (!scope.ok) {
+      res.status(401).json({ error: 'Invalid credentials for this company.' });
+      return;
+    }
 
-    const matches = findStaffByScope(email, requestedCompanyId);
+    const matches = findStaffByScope(email, scope.companyId);
     if (matches.length === 0) {
       res.status(401).json({ error: 'Invalid credentials for this company.' });
       return;
@@ -1021,7 +1113,7 @@ async function startServer() {
       } else if (authenticated.length > 1) {
         res.status(400).json({
           error:
-            'This email belongs to multiple companies. Please sign in using your company login URL (/login?company=ID).',
+            'This email belongs to multiple companies. Please sign in using your dedicated company login URL.',
         });
         return;
       } else {
@@ -1029,7 +1121,7 @@ async function startServer() {
         if (unclaimed.length > 0) {
           res.status(400).json({
             error:
-              'This email belongs to multiple companies. Open your dedicated company login URL (/login?company=ID) to activate or sign in.',
+              'This email belongs to multiple companies. Open your dedicated company login URL to activate or sign in.',
           });
           return;
         }
@@ -1049,6 +1141,9 @@ async function startServer() {
       companyId: matchedEntry.companyId,
       roleId: matchedEntry.roleId,
     });
+    const portalCode =
+      tenantRegistry.get(matchedEntry.companyId)?.portalCode ??
+      encodeCompanyPortalCode(matchedEntry.companyId);
 
     res.json({
       token,
@@ -1058,6 +1153,7 @@ async function startServer() {
         name: matchedEntry.name,
         employeeId: matchedEntry.employeeId,
         companyId: matchedEntry.companyId,
+        portalCode,
         roleId: matchedEntry.roleId,
         roleName: matchedEntry.roleName,
         companyName: matchedEntry.companyName,
@@ -1103,8 +1199,13 @@ async function startServer() {
       }
 
       const key = staffKey(companyId, email);
+      const existingTenant = tenantRegistry.get(companyId);
+      const portalCode =
+        sanitizePortalCode(req.body?.portalCode) ??
+        existingTenant?.portalCode ??
+        encodeCompanyPortalCode(companyId);
 
-      tenantRegistry.set(companyId, { companyId, companyName });
+      tenantRegistry.set(companyId, { companyId, companyName, portalCode });
 
       staffDirectory.set(key, {
         employeeId,
@@ -1122,7 +1223,13 @@ async function startServer() {
 
       persistAuthStore();
 
-      res.json({ ok: true, companyId, email, passwordSet: agencyPasswordHashes.has(key) });
+      res.json({
+        ok: true,
+        companyId,
+        portalCode,
+        email,
+        passwordSet: agencyPasswordHashes.has(key),
+      });
     }
   );
 

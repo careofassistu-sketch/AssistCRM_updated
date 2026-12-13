@@ -3,23 +3,34 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowRight, Building2, Compass, Eye, EyeOff, KeyRound, Lock } from 'lucide-react';
 import { TenantPublicInfo, useAuth } from '../../context/AuthContext';
 import { useCrm } from '../../context/CrmContext';
+import {
+  buildAgencyEnquiryPath,
+  buildAgencyLoginPath,
+  decodeCompanyPortalCode,
+  getCompanyPortalCode,
+  sanitizePortalCode,
+} from '../../utils/tenantCode';
 
 export const AgencyLoginPage: React.FC = () => {
   const { agencyUser, fetchTenantInfo, loginAgency, claimAgencyPassword } = useAuth();
   const { state, setActiveEmployee } = useCrm();
   const navigate = useNavigate();
-  const params = useParams<{ companyId?: string }>();
+  const params = useParams<{ portalCode?: string; companyId?: string }>();
   const [searchParams] = useSearchParams();
 
-  const rawCompanyParam = params.companyId ?? searchParams.get('company');
-  const parsedCompanyId = rawCompanyParam ? Number(rawCompanyParam) : undefined;
-  const scopedCompanyId =
-    parsedCompanyId && Number.isInteger(parsedCompanyId) && parsedCompanyId > 0
-      ? parsedCompanyId
+  const scopedPortalCode = sanitizePortalCode(params.portalCode ?? searchParams.get('p'));
+  const rawLegacyCompany = params.companyId ?? searchParams.get('company');
+  const parsedLegacyCompanyId = rawLegacyCompany ? Number(rawLegacyCompany) : undefined;
+  const legacyCompanyId =
+    !scopedPortalCode &&
+    parsedLegacyCompanyId &&
+    Number.isInteger(parsedLegacyCompanyId) &&
+    parsedLegacyCompanyId > 0
+      ? parsedLegacyCompanyId
       : undefined;
 
   const [tenant, setTenant] = useState<TenantPublicInfo | null>(null);
-  const [loadingTenant, setLoadingTenant] = useState(Boolean(scopedCompanyId));
+  const [loadingTenant, setLoadingTenant] = useState(Boolean(scopedPortalCode || legacyCompanyId));
   const [tenantNotFound, setTenantNotFound] = useState(false);
 
   const [email, setEmail] = useState('');
@@ -37,8 +48,44 @@ export const AgencyLoginPage: React.FC = () => {
     }
   }, [agencyUser, navigate]);
 
+  // Redirect any legacy numeric company URL (/login?company=1 or /company/1/login) to the masked portal URL
   useEffect(() => {
-    if (!scopedCompanyId) {
+    if (!legacyCompanyId) return;
+
+    let active = true;
+    setLoadingTenant(true);
+    setTenantNotFound(false);
+
+    const localMatch = state.companies.find((c) => c.id === legacyCompanyId);
+    if (localMatch) {
+      navigate(buildAgencyLoginPath(getCompanyPortalCode(localMatch)), { replace: true });
+      return;
+    }
+
+    fetchTenantInfo({ companyId: legacyCompanyId })
+      .then((info) => {
+        if (!active) return;
+        if (info?.portalCode) {
+          navigate(buildAgencyLoginPath(info.portalCode), { replace: true });
+          return;
+        }
+        setTenant(null);
+        setTenantNotFound(true);
+      })
+      .finally(() => {
+        if (active) setLoadingTenant(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [legacyCompanyId, fetchTenantInfo, navigate, state.companies]);
+
+  // Resolve masked portalCode into the single agency's public display name
+  useEffect(() => {
+    if (legacyCompanyId) return;
+
+    if (!scopedPortalCode) {
       setTenant(null);
       setTenantNotFound(false);
       setLoadingTenant(false);
@@ -49,17 +96,23 @@ export const AgencyLoginPage: React.FC = () => {
     setLoadingTenant(true);
     setTenantNotFound(false);
 
-    fetchTenantInfo(scopedCompanyId)
+    fetchTenantInfo({ portalCode: scopedPortalCode })
       .then((info) => {
         if (!active) return;
         if (info) {
           setTenant(info);
           return;
         }
-        // Check local tenant store ONLY for this exact single company ID (never exposes other companies)
-        const localMatch = state.companies.find((c) => c.id === scopedCompanyId);
+        // Fallback to local company match ONLY for this exact masked portal code
+        const decodedId = decodeCompanyPortalCode(scopedPortalCode);
+        const localMatch =
+          state.companies.find((c) => getCompanyPortalCode(c) === scopedPortalCode) ??
+          (decodedId !== null ? state.companies.find((c) => c.id === decodedId) : undefined);
         if (localMatch) {
-          setTenant({ companyId: localMatch.id, companyName: localMatch.name });
+          setTenant({
+            portalCode: getCompanyPortalCode(localMatch),
+            companyName: localMatch.name,
+          });
         } else {
           setTenant(null);
           setTenantNotFound(true);
@@ -72,14 +125,14 @@ export const AgencyLoginPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [scopedCompanyId, fetchTenantInfo, state.companies]);
+  }, [scopedPortalCode, legacyCompanyId, fetchTenantInfo, state.companies]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setInfoMessage('');
 
-    if (scopedCompanyId && tenantNotFound) {
+    if ((scopedPortalCode || legacyCompanyId) && tenantNotFound) {
       setError('Invalid company login URL. Please check the link shared by your administrator.');
       return;
     }
@@ -100,9 +153,10 @@ export const AgencyLoginPage: React.FC = () => {
     }
 
     setSubmitting(true);
+    const activePortalCode = tenant?.portalCode ?? scopedPortalCode ?? undefined;
     const result = claimMode
-      ? await claimAgencyPassword(email.trim(), password, scopedCompanyId)
-      : await loginAgency(email.trim(), password, scopedCompanyId);
+      ? await claimAgencyPassword(email.trim(), password, activePortalCode)
+      : await loginAgency(email.trim(), password, activePortalCode);
     setSubmitting(false);
 
     if (!result.ok || !result.user) {
@@ -120,6 +174,7 @@ export const AgencyLoginPage: React.FC = () => {
 
     setActiveEmployee(result.user.employeeId, {
       companyId: result.user.companyId,
+      portalCode: result.user.portalCode,
       companyName: result.user.companyName,
       email: result.user.email,
       name: result.user.name,
@@ -144,7 +199,7 @@ export const AgencyLoginPage: React.FC = () => {
               {tenant ? tenant.companyName : 'Assist CRM 4 Travellers'}
             </div>
             <div className="text-xs text-white/60">
-              {tenant ? `Company Portal #${tenant.companyId}` : 'Private Agency CRM Portal'}
+              {tenant ? 'Dedicated Agency Portal' : 'Private Agency CRM Portal'}
             </div>
           </div>
         </div>
@@ -172,7 +227,7 @@ export const AgencyLoginPage: React.FC = () => {
             </Link>
             {tenant && (
               <Link
-                to={`/enquiry?company=${tenant.companyId}`}
+                to={buildAgencyEnquiryPath(tenant.portalCode)}
                 className="hover:text-white underline"
               >
                 Client Enquiry Form
@@ -189,9 +244,7 @@ export const AgencyLoginPage: React.FC = () => {
             {tenant && (
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-marigold-deep mb-2">
                 <Building2 className="w-4 h-4" />
-                <span>
-                  {tenant.companyName} · Company ID #{tenant.companyId}
-                </span>
+                <span>{tenant.companyName}</span>
               </div>
             )}
             <h2 className="font-display text-2xl font-semibold text-ink">
@@ -214,7 +267,7 @@ export const AgencyLoginPage: React.FC = () => {
             <div className="bg-white border border-red-200 rounded-2xl p-6 space-y-2 text-xs">
               <div className="font-semibold text-red-700">Company Portal Not Found</div>
               <p className="text-slate-ink leading-relaxed">
-                No active agency matches Company ID #{scopedCompanyId}. Please verify the login URL shared by your administrator.
+                This agency login link is invalid or no longer active. Please verify the login URL shared by your administrator.
               </p>
             </div>
           ) : (

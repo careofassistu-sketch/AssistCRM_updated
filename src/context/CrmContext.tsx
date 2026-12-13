@@ -34,6 +34,7 @@ import {
   calculateBookingFromItinerary,
   generateEmiSchedule,
 } from '../utils/calculations';
+import { encodeCompanyPortalCode, generateRandomPortalCode } from '../utils/tenantCode';
 
 const STORAGE_KEY = 'assist_crm_4_travellers_state_v1';
 
@@ -48,6 +49,7 @@ interface CrmContextValue {
     employeeId: number,
     fallback?: {
       companyId: number;
+      portalCode?: string;
       companyName?: string;
       email: string;
       name: string;
@@ -258,6 +260,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     employeeId: number,
     fallback?: {
       companyId: number;
+      portalCode?: string;
       companyName?: string;
       email: string;
       name: string;
@@ -276,7 +279,8 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...prev.companies,
               {
                 id: fallback.companyId,
-                name: fallback.companyName || `Company #${fallback.companyId}`,
+                portalCode: fallback.portalCode || encodeCompanyPortalCode(fallback.companyId),
+                name: fallback.companyName || `Agency Portal`,
                 email: fallback.email,
                 phone: '',
                 whatsappPhone: '',
@@ -1198,6 +1202,7 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const created: Company = {
       id: newId,
+      portalCode: generateRandomPortalCode(),
       name: input.name.trim(),
       email: input.email.trim(),
       phone: input.phone.trim(),

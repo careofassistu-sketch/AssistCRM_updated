@@ -1,19 +1,109 @@
-import React, { useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CheckCircle2, Send } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
+import { TenantPublicInfo, useAuth } from '../../context/AuthContext';
+import {
+  buildAgencyEnquiryPath,
+  decodeCompanyPortalCode,
+  getCompanyPortalCode,
+  sanitizePortalCode,
+} from '../../utils/tenantCode';
 
 export const EnquiryFormPage: React.FC = () => {
   const { state, createLead } = useCrm();
-  const params = useParams<{ companyId?: string }>();
+  const { fetchTenantInfo } = useAuth();
+  const navigate = useNavigate();
+  const params = useParams<{ portalCode?: string; companyId?: string }>();
   const [searchParams] = useSearchParams();
 
-  const rawCompanyParam = params.companyId ?? searchParams.get('company');
-  const parsedCompanyId = rawCompanyParam ? Number(rawCompanyParam) : undefined;
-  const selectedCompany =
-    parsedCompanyId && Number.isInteger(parsedCompanyId) && parsedCompanyId > 0
-      ? state.companies.find((c) => c.id === parsedCompanyId) ?? null
-      : null;
+  const scopedPortalCode = sanitizePortalCode(params.portalCode ?? searchParams.get('p'));
+  const rawLegacyCompany = params.companyId ?? searchParams.get('company');
+  const parsedLegacyCompanyId = rawLegacyCompany ? Number(rawLegacyCompany) : undefined;
+  const legacyCompanyId =
+    !scopedPortalCode &&
+    parsedLegacyCompanyId &&
+    Number.isInteger(parsedLegacyCompanyId) &&
+    parsedLegacyCompanyId > 0
+      ? parsedLegacyCompanyId
+      : undefined;
+
+  const [remoteTenant, setRemoteTenant] = useState<TenantPublicInfo | null>(null);
+  const [resolving, setResolving] = useState(Boolean(legacyCompanyId || scopedPortalCode));
+
+  // Redirect any legacy numeric enquiry URL (/enquiry?company=1 or /enquiry/1) to the masked portal URL
+  useEffect(() => {
+    if (!legacyCompanyId) return;
+
+    let active = true;
+    setResolving(true);
+
+    const localMatch = state.companies.find((c) => c.id === legacyCompanyId);
+    if (localMatch) {
+      navigate(buildAgencyEnquiryPath(getCompanyPortalCode(localMatch)), { replace: true });
+      return;
+    }
+
+    fetchTenantInfo({ companyId: legacyCompanyId })
+      .then((info) => {
+        if (!active) return;
+        if (info?.portalCode) {
+          navigate(buildAgencyEnquiryPath(info.portalCode), { replace: true });
+        }
+      })
+      .finally(() => {
+        if (active) setResolving(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [legacyCompanyId, fetchTenantInfo, navigate, state.companies]);
+
+  const localCompany = useMemo(() => {
+    if (!scopedPortalCode) return null;
+    const direct = state.companies.find((c) => getCompanyPortalCode(c) === scopedPortalCode);
+    if (direct) return direct;
+    const decodedId = decodeCompanyPortalCode(scopedPortalCode);
+    if (decodedId !== null) {
+      return state.companies.find((c) => c.id === decodedId) ?? null;
+    }
+    return null;
+  }, [scopedPortalCode, state.companies]);
+
+  useEffect(() => {
+    if (legacyCompanyId) return;
+    if (!scopedPortalCode) {
+      setRemoteTenant(null);
+      setResolving(false);
+      return;
+    }
+    if (localCompany) {
+      setRemoteTenant({
+        portalCode: getCompanyPortalCode(localCompany),
+        companyName: localCompany.name,
+      });
+      setResolving(false);
+      return;
+    }
+
+    let active = true;
+    setResolving(true);
+    fetchTenantInfo({ portalCode: scopedPortalCode })
+      .then((info) => {
+        if (!active) return;
+        setRemoteTenant(info);
+      })
+      .finally(() => {
+        if (active) setResolving(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [scopedPortalCode, legacyCompanyId, localCompany, fetchTenantInfo]);
+
+  const activeAgencyName = localCompany?.name ?? remoteTenant?.companyName ?? null;
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -31,7 +121,7 @@ export const EnquiryFormPage: React.FC = () => {
     e.preventDefault();
     setStatusMessage(null);
 
-    if (!selectedCompany) {
+    if (!activeAgencyName) {
       setStatusMessage({
         type: 'err',
         text: 'Invalid enquiry link. Please use the direct enquiry URL shared by your travel agency.',
@@ -57,29 +147,31 @@ export const EnquiryFormPage: React.FC = () => {
       return;
     }
 
-    const res = createLead({
-      companyId: selectedCompany.id,
-      name,
-      phone,
-      email,
-      destination: destination || 'Website Enquiry',
-      travelDates,
-      source: 'website',
-      notes: message ? `Website Message: ${message}` : 'Submitted via public Website Enquiry Form.',
-      initialMessage:
-        message ||
-        `Website enquiry for ${destination || 'tour package'} (${travelDates || 'flexible dates'}).`,
-    });
+    if (localCompany) {
+      const res = createLead({
+        companyId: localCompany.id,
+        name,
+        phone,
+        email,
+        destination: destination || 'Website Enquiry',
+        travelDates,
+        source: 'website',
+        notes: message ? `Website Message: ${message}` : 'Submitted via public Website Enquiry Form.',
+        initialMessage:
+          message ||
+          `Website enquiry for ${destination || 'tour package'} (${travelDates || 'flexible dates'}).`,
+      });
 
-    if (!res.ok) {
-      setStatusMessage({ type: 'err', text: res.error ?? 'Could not submit enquiry.' });
-      return;
+      if (!res.ok) {
+        setStatusMessage({ type: 'err', text: res.error ?? 'Could not submit enquiry.' });
+        return;
+      }
     }
 
     setSubmissionCount((c) => c + 1);
     setStatusMessage({
       type: 'ok',
-      text: `Thank you ${name.trim()}! Our team at ${selectedCompany.name} has received your enquiry and will reach out on WhatsApp shortly.`,
+      text: `Thank you ${name.trim()}! Our team at ${activeAgencyName} has received your enquiry and will reach out on WhatsApp shortly.`,
     });
     setName('');
     setPhone('');
@@ -96,17 +188,17 @@ export const EnquiryFormPage: React.FC = () => {
           <div className="flex items-center gap-2.5 min-w-0">
             <img
               src="/assets/aistudio/icon-192_0226c5f0.png"
-              alt={selectedCompany?.name ?? 'Travel Enquiry Portal'}
+              alt={activeAgencyName ?? 'Travel Enquiry Portal'}
               className="w-8 h-8 rounded-lg shrink-0"
             />
             <div className="min-w-0">
               <div className="font-display text-sm font-semibold truncate">
-                {selectedCompany ? selectedCompany.name : 'Travel Enquiry Portal'}
+                {activeAgencyName ?? 'Travel Enquiry Portal'}
               </div>
               <div className="text-[11px] text-white/65 truncate">
-                {selectedCompany
+                {activeAgencyName
                   ? 'Direct Trip Enquiry Form'
-                  : 'Company-Specific Client Enquiry Form'}
+                  : 'Private Agency Client Enquiry Form'}
               </div>
             </div>
           </div>
@@ -114,25 +206,28 @@ export const EnquiryFormPage: React.FC = () => {
       </header>
 
       <main className="max-w-3xl mx-auto px-4 py-8 space-y-5">
-        {!selectedCompany ? (
+        {resolving ? (
+          <div className="bg-white border border-ink/12 rounded-2xl p-6 sm:p-8 text-center text-xs text-slate-ink">
+            Loading agency enquiry form...
+          </div>
+        ) : !activeAgencyName ? (
           <div className="bg-white border border-ink/12 rounded-2xl p-6 sm:p-8 text-center space-y-2.5">
             <h1 className="font-display text-xl font-semibold text-ink">
               Agency Enquiry Link Required
             </h1>
             <p className="text-xs text-slate-ink max-w-md mx-auto leading-relaxed">
-              This enquiry portal is scoped to an individual travel agency by its Company ID (for example,{' '}
-              <span className="font-mono text-ink">/enquiry?company=1</span>). Please open the enquiry link shared directly by your travel agent.
+              This enquiry portal is scoped to an individual travel agency via its private enquiry link. Please open the direct enquiry URL shared by your travel agent.
             </p>
           </div>
         ) : (
           <div className="bg-white border border-ink/12 rounded-2xl p-6 sm:p-8 space-y-5">
             <div>
               <h1 className="font-display text-2xl font-semibold text-ink">
-                Plan Your Next Journey with {selectedCompany.name}
+                Plan Your Next Journey with {activeAgencyName}
               </h1>
               <p className="text-xs text-slate-ink mt-1">
                 Share your destination and dates below. Your enquiry goes directly to the desk at{' '}
-                <span className="font-medium text-ink">{selectedCompany.name}</span>.
+                <span className="font-medium text-ink">{activeAgencyName}</span>.
               </p>
             </div>
 

@@ -48,6 +48,7 @@ export interface WhatsAppConfig {
 
 export interface Company {
   id: number;
+  portalCode?: string;
   name: string;
   email: string;
   phone: string;

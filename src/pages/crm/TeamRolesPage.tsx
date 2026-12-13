@@ -3,6 +3,7 @@ import { Edit3, Plus, Power, Trash2, X } from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { useAuth } from '../../context/AuthContext';
 import { ALL_PERMISSIONS, Employee, PermissionKey, Role } from '../../types/crm';
+import { getCompanyPortalCode } from '../../utils/tenantCode';
 
 export const TeamRolesPage: React.FC = () => {
   const {
@@ -100,13 +101,14 @@ export const TeamRolesPage: React.FC = () => {
       password: empForm.password.trim() || undefined,
       employeeId: nextEmpId,
       companyId: activeCompany.id,
+      portalCode: getCompanyPortalCode(activeCompany),
       companyName: activeCompany.name,
       roleId: empForm.roleId,
       roleName: assignedRole?.name ?? 'Staff',
       portal: 'agency',
     });
 
-    showNotice(`${empForm.name.trim()} saved and enabled for /login access.`);
+    showNotice(`${empForm.name.trim()} saved and enabled for agency portal sign-in.`);
     setEmpModal(false);
   };
 
