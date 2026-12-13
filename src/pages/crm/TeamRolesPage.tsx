@@ -24,6 +24,12 @@ export const TeamRolesPage: React.FC = () => {
     () => state.employees.filter((e) => e.companyId === activeCompany.id),
     [state.employees, activeCompany.id]
   );
+  const activeEmployeeCount = useMemo(
+    () => employees.filter((e) => e.isActive).length,
+    [employees]
+  );
+  const maxUsers = activeCompany.maxUsers ?? 10;
+  const userLimitReached = activeEmployeeCount >= maxUsers;
   const roles = useMemo(
     () => state.roles.filter((r) => r.companyId === activeCompany.id),
     [state.roles, activeCompany.id]
@@ -50,10 +56,16 @@ export const TeamRolesPage: React.FC = () => {
 
   const showNotice = (msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
+    setTimeout(() => setNotice(null), 5000);
   };
 
   const openAddEmp = () => {
+    if (userLimitReached) {
+      showNotice(
+        `User limit reached (${activeEmployeeCount}/${maxUsers} active users). Deactivate an existing staff account or contact Super Admin to increase your limit.`
+      );
+      return;
+    }
     setEditingEmp(null);
     setEmpForm({
       name: '',
@@ -86,16 +98,7 @@ export const TeamRolesPage: React.FC = () => {
     const nextEmpId =
       editingEmp?.id ?? state.employees.reduce((m, item) => Math.max(m, item.id), 0) + 1;
 
-    saveEmployee({
-      ...(editingEmp ? { id: editingEmp.id } : {}),
-      name: empForm.name,
-      email: empForm.email,
-      phone: empForm.phone,
-      roleId: empForm.roleId,
-      isActive: empForm.isActive,
-    });
-
-    await registerStaffCredential({
+    const reg = await registerStaffCredential({
       email: empForm.email.trim(),
       name: empForm.name.trim(),
       password: empForm.password.trim() || undefined,
@@ -105,10 +108,30 @@ export const TeamRolesPage: React.FC = () => {
       companyName: activeCompany.name,
       roleId: empForm.roleId,
       roleName: assignedRole?.name ?? 'Staff',
+      isActive: empForm.isActive,
       portal: 'agency',
     });
 
-    showNotice(`${empForm.name.trim()} saved and enabled for agency portal sign-in.`);
+    if (!reg.ok) {
+      showNotice(reg.error || 'Could not save employee on server.');
+      return;
+    }
+
+    const saved = saveEmployee({
+      ...(editingEmp ? { id: editingEmp.id } : {}),
+      name: empForm.name,
+      email: empForm.email,
+      phone: empForm.phone,
+      roleId: empForm.roleId,
+      isActive: empForm.isActive,
+    });
+
+    if (!saved.ok) {
+      showNotice(saved.error || 'Could not save employee.');
+      return;
+    }
+
+    showNotice(`${empForm.name.trim()} saved and synced for agency portal sign-in.`);
     setEmpModal(false);
   };
 
@@ -174,15 +197,37 @@ export const TeamRolesPage: React.FC = () => {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={tab === 'employees' ? openAddEmp : openAddRole}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-marigold hover:bg-marigold-deep text-white text-xs font-semibold"
-        >
-          <Plus className="w-4 h-4" />
-          {tab === 'employees' ? 'Add Employee' : 'Create Custom Role'}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          {tab === 'employees' && (
+            <span
+              className={`font-mono text-xs tabular-nums ${
+                userLimitReached ? 'text-red-700 font-semibold' : 'text-slate-ink'
+              }`}
+            >
+              Active seats: {activeEmployeeCount} / {maxUsers}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={tab === 'employees' ? openAddEmp : openAddRole}
+            disabled={tab === 'employees' && userLimitReached}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-marigold hover:bg-marigold-deep disabled:opacity-50 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" />
+            {tab === 'employees'
+              ? userLimitReached
+                ? `User Limit Reached (${activeEmployeeCount}/${maxUsers})`
+                : 'Add Employee'
+              : 'Create Custom Role'}
+          </button>
+        </div>
       </div>
+
+      {tab === 'employees' && userLimitReached && (
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          Your agency has reached its Super Admin user seat limit ({activeEmployeeCount} / {maxUsers} active users). Deactivate an unused user or contact your Super Admin to increase your limit.
+        </div>
+      )}
 
       {notice && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
@@ -242,7 +287,24 @@ export const TeamRolesPage: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
+                          onClick={async () => {
+                            const nextActive = !emp.isActive;
+                            const reg = await registerStaffCredential({
+                              email: emp.email,
+                              name: emp.name,
+                              employeeId: emp.id,
+                              companyId: activeCompany.id,
+                              portalCode: getCompanyPortalCode(activeCompany),
+                              companyName: activeCompany.name,
+                              roleId: emp.roleId,
+                              roleName: role?.name ?? 'Staff',
+                              isActive: nextActive,
+                              portal: 'agency',
+                            });
+                            if (!reg.ok) {
+                              showNotice(reg.error || 'Could not update employee status.');
+                              return;
+                            }
                             const res = toggleEmployeeActive(emp.id);
                             if (!res.ok && res.error) showNotice(res.error);
                           }}

@@ -129,7 +129,7 @@ export const SeoEditorFields: React.FC<SeoEditorFieldsProps> = ({
             Canonical URL (optional — auto-fills if blank)
           </label>
           <input
-            type="url"
+            type="text"
             value={seo.canonicalUrl}
             onChange={(e) => onChange({ ...seo, canonicalUrl: e.target.value })}
             placeholder={`${origin}${previewPath}`}

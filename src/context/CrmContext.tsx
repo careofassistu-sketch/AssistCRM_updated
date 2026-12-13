@@ -35,6 +35,12 @@ import {
   generateEmiSchedule,
 } from '../utils/calculations';
 import { encodeCompanyPortalCode, generateRandomPortalCode } from '../utils/tenantCode';
+import {
+  DEFAULT_TENANT_POLICY,
+  evaluateTenantAccess,
+  sanitizeExpiryDate,
+  sanitizeMaxUsers,
+} from '../utils/tenantPolicy';
 
 const STORAGE_KEY = 'assist_crm_4_travellers_state_v1';
 
@@ -168,7 +174,9 @@ interface CrmContextValue {
   // Team, Roles, Settings & Super Admin
   saveRole: (role: Omit<Role, 'id' | 'companyId'> & { id?: number }) => void;
   deleteRole: (roleId: number) => { ok: boolean; error?: string };
-  saveEmployee: (emp: Omit<Employee, 'id' | 'companyId' | 'createdAt'> & { id?: number }) => void;
+  saveEmployee: (
+    emp: Omit<Employee, 'id' | 'companyId' | 'createdAt'> & { id?: number }
+  ) => { ok: boolean; error?: string };
   toggleEmployeeActive: (employeeId: number) => { ok: boolean; error?: string };
   updateCompanySettings: (companyId: number, patch: Partial<Company>) => void;
   createCompany: (input: {
@@ -181,6 +189,10 @@ interface CrmContextValue {
     marketplaceOptIn: boolean;
     marketplaceTier: MarketplaceTier;
     rankOrder: number;
+    aiPackageSubscription?: boolean;
+    accountExpiryDate?: string;
+    autoManageByExpiry?: boolean;
+    maxUsers?: number;
   }) => { company: Company; adminEmployee: Employee; adminRole: Role };
 }
 
@@ -201,7 +213,32 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (saved) {
         const parsed = JSON.parse(saved) as CrmStoreState;
         if (parsed && Array.isArray(parsed.companies) && parsed.companies.length > 0) {
-          return parsed;
+          const normalizedCompanies = parsed.companies.map((c) => {
+            const aiPackageSubscription =
+              typeof c.aiPackageSubscription === 'boolean'
+                ? c.aiPackageSubscription
+                : DEFAULT_TENANT_POLICY.aiPackageSubscription;
+            const accountExpiryDate = sanitizeExpiryDate(c.accountExpiryDate);
+            const autoManageByExpiry =
+              typeof c.autoManageByExpiry === 'boolean'
+                ? c.autoManageByExpiry
+                : DEFAULT_TENANT_POLICY.autoManageByExpiry;
+            const maxUsers = sanitizeMaxUsers(c.maxUsers, DEFAULT_TENANT_POLICY.maxUsers);
+            const access = evaluateTenantAccess({
+              status: c.status,
+              accountExpiryDate,
+              autoManageByExpiry,
+            });
+            return {
+              ...c,
+              status: access.effectiveStatus,
+              aiPackageSubscription,
+              accountExpiryDate,
+              autoManageByExpiry,
+              maxUsers,
+            };
+          });
+          return { ...parsed, companies: normalizedCompanies };
         }
       }
     } catch {
@@ -1155,6 +1192,23 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveEmployee: CrmContextValue['saveEmployee'] = (input) => {
+    const company = state.companies.find((c) => c.id === state.activeCompanyId);
+    const maxUsers = sanitizeMaxUsers(company?.maxUsers, DEFAULT_TENANT_POLICY.maxUsers);
+    const existing = input.id ? state.employees.find((e) => e.id === input.id) : undefined;
+    const isActivatingSeat = input.isActive && (!existing || !existing.isActive);
+
+    if (isActivatingSeat) {
+      const activeCount = state.employees.filter(
+        (e) => e.companyId === state.activeCompanyId && e.isActive
+      ).length;
+      if (activeCount >= maxUsers) {
+        return {
+          ok: false,
+          error: `User limit reached (${activeCount}/${maxUsers} active users). Contact Super Admin to increase your agency's user limit.`,
+        };
+      }
+    }
+
     setState((prev) => {
       if (input.id) {
         return {
@@ -1172,12 +1226,30 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       return { ...prev, employees: [...prev.employees, created] };
     });
+    return { ok: true };
   };
 
   const toggleEmployeeActive = (employeeId: number) => {
     if (employeeId === state.activeEmployeeId) {
       return { ok: false, error: 'You cannot deactivate your own active session.' };
     }
+    const target = state.employees.find((e) => e.id === employeeId);
+    if (!target) return { ok: false, error: 'Employee not found.' };
+
+    if (!target.isActive) {
+      const company = state.companies.find((c) => c.id === target.companyId);
+      const maxUsers = sanitizeMaxUsers(company?.maxUsers, DEFAULT_TENANT_POLICY.maxUsers);
+      const activeCount = state.employees.filter(
+        (e) => e.companyId === target.companyId && e.isActive
+      ).length;
+      if (activeCount >= maxUsers) {
+        return {
+          ok: false,
+          error: `User limit reached (${activeCount}/${maxUsers} active users). Deactivate another user or ask Super Admin to increase your limit.`,
+        };
+      }
+    }
+
     setState((prev) => ({
       ...prev,
       employees: prev.employees.map((e) =>
@@ -1190,7 +1262,30 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateCompanySettings = (companyId: number, patch: Partial<Company>) => {
     setState((prev) => ({
       ...prev,
-      companies: prev.companies.map((c) => (c.id === companyId ? { ...c, ...patch } : c)),
+      companies: prev.companies.map((c) => {
+        if (c.id !== companyId) return c;
+        const merged: Company = {
+          ...c,
+          ...patch,
+          accountExpiryDate:
+            patch.accountExpiryDate !== undefined
+              ? sanitizeExpiryDate(patch.accountExpiryDate)
+              : sanitizeExpiryDate(c.accountExpiryDate),
+          maxUsers:
+            patch.maxUsers !== undefined
+              ? sanitizeMaxUsers(patch.maxUsers, c.maxUsers ?? DEFAULT_TENANT_POLICY.maxUsers)
+              : c.maxUsers ?? DEFAULT_TENANT_POLICY.maxUsers,
+        };
+        const access = evaluateTenantAccess({
+          status: merged.status,
+          accountExpiryDate: merged.accountExpiryDate,
+          autoManageByExpiry: merged.autoManageByExpiry,
+        });
+        return {
+          ...merged,
+          status: access.effectiveStatus,
+        };
+      }),
     }));
   };
 
@@ -1199,6 +1294,22 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newRoleId = nextId(state.roles);
     const newEmpId = nextId(state.employees);
     const nowIso = new Date().toISOString();
+
+    const accountExpiryDate = sanitizeExpiryDate(input.accountExpiryDate);
+    const autoManageByExpiry =
+      typeof input.autoManageByExpiry === 'boolean'
+        ? input.autoManageByExpiry
+        : DEFAULT_TENANT_POLICY.autoManageByExpiry;
+    const aiPackageSubscription =
+      typeof input.aiPackageSubscription === 'boolean'
+        ? input.aiPackageSubscription
+        : DEFAULT_TENANT_POLICY.aiPackageSubscription;
+    const maxUsers = sanitizeMaxUsers(input.maxUsers, DEFAULT_TENANT_POLICY.maxUsers);
+    const access = evaluateTenantAccess({
+      status: 'active',
+      accountExpiryDate,
+      autoManageByExpiry,
+    });
 
     const created: Company = {
       id: newId,
@@ -1209,10 +1320,14 @@ export const CrmProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       whatsappPhone: input.whatsappPhone.replace(/[^\d]/g, ''),
       address: input.address.trim(),
       gstNumber: input.gstNumber.trim(),
-      status: 'active',
+      status: access.effectiveStatus,
       marketplaceOptIn: input.marketplaceOptIn,
       marketplaceTier: input.marketplaceTier,
       rankOrder: input.rankOrder,
+      aiPackageSubscription,
+      accountExpiryDate,
+      autoManageByExpiry,
+      maxUsers,
       itineraryDefaults: {
         inclusions: 'Hotel stays with daily breakfast and dinner\nPrivate vehicle with driver\nTolls and parking',
         exclusions: 'Flights or rail tickets\nPersonal expenses and optional activities',

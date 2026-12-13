@@ -56,6 +56,10 @@ export function createSeedState(): CrmStoreState {
       marketplaceOptIn: true,
       marketplaceTier: 'premium',
       rankOrder: 1,
+      aiPackageSubscription: true,
+      accountExpiryDate: '',
+      autoManageByExpiry: true,
+      maxUsers: 10,
       itineraryDefaults: {
         inclusions:
           'Accommodation on double/triple sharing basis\nDaily breakfast and dinner at hotels\nPrivate AC/non-AC hill vehicle with experienced driver\nAll inner line permits, tolls, parking, and driver allowance',
@@ -87,6 +91,10 @@ export function createSeedState(): CrmStoreState {
       marketplaceOptIn: false,
       marketplaceTier: 'featured',
       rankOrder: 2,
+      aiPackageSubscription: true,
+      accountExpiryDate: '',
+      autoManageByExpiry: true,
+      maxUsers: 5,
       itineraryDefaults: {
         inclusions:
           'Boutique mountain stays with breakfast and dinner\nDedicated SUV with oxygen cylinder for high passes\nInner line environmental fees and permits',

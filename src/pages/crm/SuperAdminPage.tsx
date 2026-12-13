@@ -1,8 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, CheckCircle2, Copy, Database, Download, KeyRound, Plus, Server, Upload, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import {
+  BookOpen,
+  CalendarClock,
+  CheckCircle2,
+  Copy,
+  Database,
+  Download,
+  KeyRound,
+  Plus,
+  Server,
+  Sparkles,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
 import { useCrm } from '../../context/CrmContext';
 import { useAuth } from '../../context/AuthContext';
-import { MarketplaceTier } from '../../types/crm';
+import { Company, MarketplaceTier } from '../../types/crm';
 import {
   generateJsonBackup,
   generateMySqlBackupSql,
@@ -18,10 +33,54 @@ import {
   buildAgencyLoginPath,
   getCompanyPortalCode,
 } from '../../utils/tenantCode';
+import {
+  DEFAULT_TENANT_POLICY,
+  evaluateTenantAccess,
+  sanitizeMaxUsers,
+} from '../../utils/tenantPolicy';
 
 export const SuperAdminPage: React.FC = () => {
   const { state, updateCompanySettings, createCompany, restoreFromBackup } = useCrm();
-  const { registerStaffCredential, superAdminToken } = useAuth();
+  const {
+    registerStaffCredential,
+    superAdminToken,
+    fetchTenantPolicies,
+    updateTenantPolicy,
+    logoutSuperAdmin,
+  } = useAuth();
+  const navigate = useNavigate();
+
+  // Hydrate authoritative server-side tenant policies (AI subscription, expiry, user limits)
+  useEffect(() => {
+    if (!superAdminToken) return;
+    let active = true;
+    fetchTenantPolicies().then(async (res) => {
+      if (!active) return;
+      if (res.unauthorized) {
+        await logoutSuperAdmin();
+        navigate('/super-admin/login', {
+          replace: true,
+          state: { from: '/super-admin', reason: 'Session expired. Please sign in again.' },
+        });
+        return;
+      }
+      if (res.ok && res.policies) {
+        for (const p of res.policies) {
+          updateCompanySettings(p.companyId, {
+            status: p.effectiveStatus,
+            aiPackageSubscription: p.aiPackageSubscription,
+            accountExpiryDate: p.accountExpiryDate,
+            autoManageByExpiry: p.autoManageByExpiry,
+            maxUsers: p.maxUsers,
+          });
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [superAdminToken]);
 
   // Keep server auth directory synchronized with all provisioned tenant companies & staff
   useEffect(() => {
@@ -39,6 +98,7 @@ export const SuperAdminPage: React.FC = () => {
         companyName: comp.name,
         roleId: emp.roleId,
         roleName: role?.name ?? 'Staff',
+        isActive: emp.isActive,
         portal: 'super_admin',
       });
     });
@@ -174,7 +234,81 @@ export const SuperAdminPage: React.FC = () => {
     marketplaceOptIn: true,
     marketplaceTier: 'standard' as MarketplaceTier,
     rankOrder: state.companies.length + 1,
+    aiPackageSubscription: true,
+    accountExpiryDate: '',
+    autoManageByExpiry: true,
+    maxUsers: 10,
   });
+
+  const handleUpdateCompanyPolicy = async (
+    comp: Company,
+    patch: {
+      status?: 'active' | 'suspended';
+      aiPackageSubscription?: boolean;
+      accountExpiryDate?: string;
+      autoManageByExpiry?: boolean;
+      maxUsers?: number;
+    },
+    successLabel?: string
+  ) => {
+    setDownloadError(null);
+    updateCompanySettings(comp.id, patch);
+
+    const nextStatus = patch.status ?? comp.status;
+    const nextAi =
+      patch.aiPackageSubscription !== undefined
+        ? patch.aiPackageSubscription
+        : comp.aiPackageSubscription ?? DEFAULT_TENANT_POLICY.aiPackageSubscription;
+    const nextExpiry =
+      patch.accountExpiryDate !== undefined
+        ? patch.accountExpiryDate
+        : comp.accountExpiryDate ?? '';
+    const nextAuto =
+      patch.autoManageByExpiry !== undefined
+        ? patch.autoManageByExpiry
+        : comp.autoManageByExpiry ?? DEFAULT_TENANT_POLICY.autoManageByExpiry;
+    const nextMaxUsers =
+      patch.maxUsers !== undefined
+        ? sanitizeMaxUsers(patch.maxUsers, comp.maxUsers ?? DEFAULT_TENANT_POLICY.maxUsers)
+        : comp.maxUsers ?? DEFAULT_TENANT_POLICY.maxUsers;
+
+    const res = await updateTenantPolicy(comp.id, {
+      companyName: comp.name,
+      portalCode: getCompanyPortalCode(comp),
+      status: nextStatus,
+      aiPackageSubscription: nextAi,
+      accountExpiryDate: nextExpiry,
+      autoManageByExpiry: nextAuto,
+      maxUsers: nextMaxUsers,
+    });
+
+    if (res.unauthorized) {
+      await logoutSuperAdmin();
+      navigate('/super-admin/login', {
+        replace: true,
+        state: { from: '/super-admin', reason: 'Session expired. Please sign in again.' },
+      });
+      return;
+    }
+
+    if (!res.ok || !res.policy) {
+      setDownloadError(res.error || 'Could not sync tenant account controls to the server.');
+      return;
+    }
+
+    updateCompanySettings(comp.id, {
+      status: res.policy.effectiveStatus,
+      aiPackageSubscription: res.policy.aiPackageSubscription,
+      accountExpiryDate: res.policy.accountExpiryDate,
+      autoManageByExpiry: res.policy.autoManageByExpiry,
+      maxUsers: res.policy.maxUsers,
+    });
+
+    if (successLabel) {
+      setNotice(successLabel);
+      setTimeout(() => setNotice(null), 5000);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -196,9 +330,23 @@ export const SuperAdminPage: React.FC = () => {
       marketplaceOptIn: form.marketplaceOptIn,
       marketplaceTier: form.marketplaceTier,
       rankOrder: form.rankOrder,
+      aiPackageSubscription: form.aiPackageSubscription,
+      accountExpiryDate: form.accountExpiryDate,
+      autoManageByExpiry: form.autoManageByExpiry,
+      maxUsers: sanitizeMaxUsers(form.maxUsers, 10),
     });
 
     const createdPortalCode = getCompanyPortalCode(created);
+
+    await updateTenantPolicy(created.id, {
+      companyName: created.name,
+      portalCode: createdPortalCode,
+      status: created.status,
+      aiPackageSubscription: created.aiPackageSubscription,
+      accountExpiryDate: created.accountExpiryDate,
+      autoManageByExpiry: created.autoManageByExpiry,
+      maxUsers: created.maxUsers,
+    });
 
     const reg = await registerStaffCredential({
       email: created.email,
@@ -210,6 +358,7 @@ export const SuperAdminPage: React.FC = () => {
       companyName: created.name,
       roleId: adminRole.id,
       roleName: adminRole.name,
+      isActive: true,
       portal: 'super_admin',
     });
 
@@ -227,11 +376,13 @@ export const SuperAdminPage: React.FC = () => {
       email: created.email,
     });
     setNotice(
-      `Tenant "${created.name}" provisioned. ${
+      `Tenant "${created.name}" provisioned (User limit: ${created.maxUsers}, AI Package: ${
+        created.aiPackageSubscription ? 'Enabled' : 'Disabled'
+      }${created.accountExpiryDate ? `, Expiry: ${created.accountExpiryDate}` : ''}). ${
         form.adminPassword.trim()
           ? 'Admin login password saved on server.'
           : 'Admin can choose a password on first sign-in or you can click Set Password below.'
-      } Share the masked Login URL and Client Enquiry URL below.`
+      }`
     );
     setModalOpen(false);
     setForm({
@@ -245,6 +396,10 @@ export const SuperAdminPage: React.FC = () => {
       marketplaceOptIn: true,
       marketplaceTier: 'standard',
       rankOrder: state.companies.length + 2,
+      aiPackageSubscription: true,
+      accountExpiryDate: '',
+      autoManageByExpiry: true,
+      maxUsers: 10,
     });
   };
 
@@ -328,7 +483,7 @@ export const SuperAdminPage: React.FC = () => {
       )}
 
       {/* Platform KPI Summary */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white border border-ink/12 rounded-xl p-4">
           <div className="text-[11px] uppercase tracking-wider text-slate-ink">Tenant Agencies</div>
           <div className="font-mono text-2xl font-bold text-ink tabular-nums mt-1">
@@ -336,9 +491,24 @@ export const SuperAdminPage: React.FC = () => {
           </div>
         </div>
         <div className="bg-white border border-ink/12 rounded-xl p-4">
+          <div className="text-[11px] uppercase tracking-wider text-slate-ink">AI Package Active</div>
+          <div className="font-mono text-2xl font-bold text-marigold-deep tabular-nums mt-1">
+            {
+              state.companies.filter(
+                (c) => (c.aiPackageSubscription ?? true) && evaluateTenantAccess(c).effectiveStatus === 'active'
+              ).length
+            }{' '}
+            / {state.companies.length}
+          </div>
+        </div>
+        <div className="bg-white border border-ink/12 rounded-xl p-4">
           <div className="text-[11px] uppercase tracking-wider text-slate-ink">Marketplace Opt-In</div>
           <div className="font-mono text-2xl font-bold text-pine tabular-nums mt-1">
-            {state.companies.filter((c) => c.marketplaceOptIn && c.status === 'active').length}
+            {
+              state.companies.filter(
+                (c) => c.marketplaceOptIn && evaluateTenantAccess(c).effectiveStatus === 'active'
+              ).length
+            }
           </div>
         </div>
         <div className="bg-white border border-ink/12 rounded-xl p-4">
@@ -431,36 +601,51 @@ export const SuperAdminPage: React.FC = () => {
       )}
 
       <div className="bg-white border border-ink/12 rounded-xl overflow-x-auto">
-        <table className="w-full text-left border-collapse min-w-[820px] text-xs">
+        <table className="w-full text-left border-collapse min-w-[1160px] text-xs">
           <thead>
             <tr className="border-b border-ink/10 bg-paper/60 text-[11px] uppercase tracking-wider text-slate-ink">
-              <th className="py-3 px-4 font-semibold">Tenant Company & Shareable URLs</th>
+              <th className="py-3 px-4 font-semibold">Tenant Company &amp; Shareable URLs</th>
               <th className="py-3 px-4 font-semibold">Status</th>
-              <th className="py-3 px-4 font-semibold">Marketplace Opt-In</th>
-              <th className="py-3 px-4 font-semibold">Marketplace Tier</th>
-              <th className="py-3 px-4 font-semibold">Rank Order</th>
+              <th className="py-3 px-4 font-semibold">AI Package Sub</th>
+              <th className="py-3 px-4 font-semibold">Account Expiry &amp; Auto Toggle</th>
+              <th className="py-3 px-4 font-semibold">User Limit</th>
+              <th className="py-3 px-4 font-semibold">Marketplace</th>
               <th className="py-3 px-4 font-semibold text-right">Account Control</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-ink/8">
             {state.companies.map((comp) => {
               const pkgCount = state.packages.filter((p) => p.companyId === comp.id).length;
-              const staffCount = state.employees.filter((e) => e.companyId === comp.id).length;
+              const activeStaffCount = state.employees.filter(
+                (e) => e.companyId === comp.id && e.isActive
+              ).length;
+              const totalStaffCount = state.employees.filter((e) => e.companyId === comp.id).length;
               const portalCode = getCompanyPortalCode(comp);
               const loginPath = buildAgencyLoginPath(portalCode);
               const enquiryPath = buildAgencyEnquiryPath(portalCode);
               const loginUrl = `${origin}${loginPath}`;
               const enquiryUrl = `${origin}${enquiryPath}`;
+              const aiEnabled = comp.aiPackageSubscription ?? DEFAULT_TENANT_POLICY.aiPackageSubscription;
+              const expiryDate = comp.accountExpiryDate ?? '';
+              const autoManage = comp.autoManageByExpiry ?? DEFAULT_TENANT_POLICY.autoManageByExpiry;
+              const maxUsers = comp.maxUsers ?? DEFAULT_TENANT_POLICY.maxUsers;
+              const access = evaluateTenantAccess({
+                status: comp.status,
+                accountExpiryDate: expiryDate,
+                autoManageByExpiry: autoManage,
+              });
+              const isAtUserLimit = activeStaffCount >= maxUsers;
+
               return (
-                <tr key={comp.id} className="hover:bg-paper/40">
+                <tr key={comp.id} className="hover:bg-paper/40 align-top">
                   <td className="py-3.5 px-4">
                     <div className="font-semibold text-ink">
                       #{comp.id} · {comp.name}
                     </div>
                     <div className="text-[11px] text-slate-ink font-mono mt-0.5">
-                      {comp.email} · {staffCount} staff · {pkgCount} packages
+                      {comp.email} · {totalStaffCount} staff · {pkgCount} packages
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 mt-2">
+                    <div className="flex flex-wrap items-center gap-1.5 mt-2">
                       <button
                         type="button"
                         onClick={() => copyText(`login-${comp.id}`, loginUrl)}
@@ -468,9 +653,7 @@ export const SuperAdminPage: React.FC = () => {
                         title={loginUrl}
                       >
                         <Copy className="w-3 h-3 text-marigold-deep" />
-                        {copiedKey === `login-${comp.id}`
-                          ? 'Copied Login URL'
-                          : `Login: ${loginPath}`}
+                        {copiedKey === `login-${comp.id}` ? 'Copied Login' : `Login: ${loginPath}`}
                       </button>
                       <button
                         type="button"
@@ -479,23 +662,153 @@ export const SuperAdminPage: React.FC = () => {
                         title={enquiryUrl}
                       >
                         <Copy className="w-3 h-3 text-pine" />
-                        {copiedKey === `enq-${comp.id}`
-                          ? 'Copied Enquiry URL'
-                          : `Enquiry: ${enquiryPath}`}
+                        {copiedKey === `enq-${comp.id}` ? 'Copied Enquiry' : `Enquiry`}
                       </button>
                     </div>
                   </td>
+
+                  {/* Effective Status */}
                   <td className="py-3.5 px-4">
-                    <span
-                      className={`font-semibold capitalize ${
-                        comp.status === 'active' ? 'text-pine' : 'text-red-700'
+                    <div
+                      className={`font-semibold ${
+                        access.effectiveStatus === 'active' ? 'text-pine' : 'text-red-700'
                       }`}
                     >
-                      {comp.status}
-                    </span>
+                      {access.reason === 'expired_auto_disabled'
+                        ? 'Auto-Disabled'
+                        : access.effectiveStatus === 'active'
+                        ? 'Active'
+                        : 'Suspended'}
+                    </div>
+                    <div className="text-[11px] text-slate-ink mt-0.5">
+                      {access.reason === 'expired_auto_disabled'
+                        ? 'Expired'
+                        : access.daysRemaining !== null && access.daysRemaining >= 0
+                        ? `${access.daysRemaining}d remaining`
+                        : access.daysRemaining !== null && access.daysRemaining < 0
+                        ? `Expired ${Math.abs(access.daysRemaining)}d ago`
+                        : 'No expiry set'}
+                    </div>
                   </td>
+
+                  {/* AI Package Subscription Toggle */}
                   <td className="py-3.5 px-4">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={aiEnabled}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          void handleUpdateCompanyPolicy(
+                            comp,
+                            { aiPackageSubscription: enabled },
+                            `AI Package Creation ${enabled ? 'enabled' : 'disabled'} for ${comp.name}.`
+                          );
+                        }}
+                        className="rounded border-ink/30 text-marigold focus:ring-marigold"
+                      />
+                      <span
+                        className={`inline-flex items-center gap-1 font-medium ${
+                          aiEnabled ? 'text-pine' : 'text-slate-ink'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3 text-marigold-deep" />
+                        {aiEnabled ? 'AI Active' : 'AI Off'}
+                      </span>
+                    </label>
+                    <div className="text-[10px] text-slate-ink mt-1">
+                      Package builder AI access
+                    </div>
+                  </td>
+
+                  {/* Expiry Date & Auto Enable/Disable */}
+                  <td className="py-3.5 px-4 space-y-1.5">
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="date"
+                        value={expiryDate}
+                        onChange={(e) => {
+                          const nextDate = e.target.value;
+                          void handleUpdateCompanyPolicy(
+                            comp,
+                            { accountExpiryDate: nextDate },
+                            nextDate
+                              ? `Expiry date for ${comp.name} set to ${nextDate}${
+                                  autoManage ? ' (auto enable/disable active).' : '.'
+                                }`
+                              : `Expiry date cleared for ${comp.name}.`
+                          );
+                        }}
+                        className="px-2 py-1 font-mono text-[11px] bg-white border border-ink/20 rounded-lg"
+                        aria-label={`Expiry date for ${comp.name}`}
+                      />
+                      {expiryDate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleUpdateCompanyPolicy(
+                              comp,
+                              { accountExpiryDate: '', status: 'active' },
+                              `Expiry date removed for ${comp.name}.`
+                            )
+                          }
+                          className="p-1 rounded border border-ink/15 text-slate-ink hover:text-ink hover:bg-paper"
+                          title="Clear expiry date"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-ink">
+                      <input
+                        type="checkbox"
+                        checked={autoManage}
+                        onChange={(e) => {
+                          const nextAuto = e.target.checked;
+                          void handleUpdateCompanyPolicy(
+                            comp,
+                            { autoManageByExpiry: nextAuto },
+                            `Auto enable/disable on expiry ${
+                              nextAuto ? 'enabled' : 'disabled'
+                            } for ${comp.name}.`
+                          );
+                        }}
+                        className="rounded border-ink/30 text-marigold focus:ring-marigold"
+                      />
+                      <span>Auto enable/disable</span>
+                    </label>
+                  </td>
+
+                  {/* User Limit Control */}
+                  <td className="py-3.5 px-4 space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={500}
+                        value={maxUsers}
+                        onChange={(e) => {
+                          const nextLimit = sanitizeMaxUsers(e.target.value, maxUsers);
+                          void handleUpdateCompanyPolicy(comp, { maxUsers: nextLimit });
+                        }}
+                        className="w-16 px-2 py-1 font-mono bg-white border border-ink/20 rounded-lg tabular-nums"
+                        aria-label={`Max users for ${comp.name}`}
+                      />
+                      <span className="text-[11px] text-slate-ink">max</span>
+                    </div>
+                    <div
+                      className={`font-mono text-[11px] tabular-nums inline-flex items-center gap-1 ${
+                        isAtUserLimit ? 'text-red-700 font-semibold' : 'text-slate-ink'
+                      }`}
+                    >
+                      <Users className="w-3 h-3" />
+                      {activeStaffCount} / {maxUsers} active
+                    </div>
+                  </td>
+
+                  {/* Marketplace Controls (Compact) */}
+                  <td className="py-3.5 px-4 space-y-1.5">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={comp.marketplaceOptIn}
@@ -510,38 +823,39 @@ export const SuperAdminPage: React.FC = () => {
                         {comp.marketplaceOptIn ? 'Opted In' : 'Private'}
                       </span>
                     </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={comp.marketplaceTier}
+                        onChange={(e) =>
+                          updateCompanySettings(comp.id, {
+                            marketplaceTier: e.target.value as MarketplaceTier,
+                          })
+                        }
+                        className="px-2 py-1 bg-white border border-ink/20 rounded-lg capitalize text-[11px]"
+                      >
+                        <option value="premium">Premium</option>
+                        <option value="featured">Featured</option>
+                        <option value="standard">Standard</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        max={999}
+                        value={comp.rankOrder}
+                        onChange={(e) =>
+                          updateCompanySettings(comp.id, {
+                            rankOrder: Math.max(1, Number(e.target.value) || 1),
+                          })
+                        }
+                        title="Marketplace Rank Order"
+                        className="w-12 px-1.5 py-1 font-mono bg-white border border-ink/20 rounded-lg text-[11px]"
+                      />
+                    </div>
                   </td>
-                  <td className="py-3.5 px-4">
-                    <select
-                      value={comp.marketplaceTier}
-                      onChange={(e) =>
-                        updateCompanySettings(comp.id, {
-                          marketplaceTier: e.target.value as MarketplaceTier,
-                        })
-                      }
-                      className="px-2.5 py-1 bg-white border border-ink/20 rounded-lg capitalize"
-                    >
-                      <option value="premium">Premium</option>
-                      <option value="featured">Featured</option>
-                      <option value="standard">Standard</option>
-                    </select>
-                  </td>
-                  <td className="py-3.5 px-4">
-                    <input
-                      type="number"
-                      min={1}
-                      max={999}
-                      value={comp.rankOrder}
-                      onChange={(e) =>
-                        updateCompanySettings(comp.id, {
-                          rankOrder: Math.max(1, Number(e.target.value) || 1),
-                        })
-                      }
-                      className="w-16 px-2 py-1 font-mono bg-white border border-ink/20 rounded-lg"
-                    />
-                  </td>
+
+                  {/* Account Controls */}
                   <td className="py-3.5 px-4 text-right">
-                    <div className="inline-flex items-center justify-end gap-2">
+                    <div className="inline-flex flex-col sm:flex-row items-end sm:items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -552,7 +866,9 @@ export const SuperAdminPage: React.FC = () => {
                                 e.email.toLowerCase() === comp.email.toLowerCase()
                             ) ?? state.employees.find((e) => e.companyId === comp.id);
                           const adminRole = state.roles.find(
-                            (r) => r.id === adminEmp?.roleId || (r.companyId === comp.id && r.name === 'Agency Admin')
+                            (r) =>
+                              r.id === adminEmp?.roleId ||
+                              (r.companyId === comp.id && r.name === 'Agency Admin')
                           );
                           setDownloadError(null);
                           setNewAdminPassword('');
@@ -567,25 +883,35 @@ export const SuperAdminPage: React.FC = () => {
                             roleName: adminRole?.name ?? 'Agency Admin',
                           });
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-ink/20 bg-paper/60 hover:bg-paper text-ink font-medium"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-ink/20 bg-paper/60 hover:bg-paper text-ink font-medium whitespace-nowrap"
                       >
                         <KeyRound className="w-3 h-3 text-marigold-deep" />
                         Set Password
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          updateCompanySettings(comp.id, {
-                            status: comp.status === 'active' ? 'suspended' : 'active',
-                          })
-                        }
-                        className={`px-3 py-1.5 rounded-lg border font-medium ${
-                          comp.status === 'active'
+                        onClick={() => {
+                          const nextStatus =
+                            access.effectiveStatus === 'active' ? 'suspended' : 'active';
+                          // Manual toggle overrides auto-expiry lock so Super Admin always stays in control
+                          void handleUpdateCompanyPolicy(
+                            comp,
+                            {
+                              status: nextStatus,
+                              ...(autoManage && expiryDate ? { autoManageByExpiry: false } : {}),
+                            },
+                            `${comp.name} ${
+                              nextStatus === 'active' ? 'reactivated' : 'suspended'
+                            }${autoManage && expiryDate ? ' (switched to manual override).' : '.'}`
+                          );
+                        }}
+                        className={`px-3 py-1.5 rounded-lg border font-medium whitespace-nowrap ${
+                          access.effectiveStatus === 'active'
                             ? 'border-red-200 text-red-700 hover:bg-red-50'
                             : 'border-pine/30 text-pine hover:bg-pine/10'
                         }`}
                       >
-                        {comp.status === 'active' ? 'Suspend Tenant' : 'Reactivate Tenant'}
+                        {access.effectiveStatus === 'active' ? 'Suspend' : 'Reactivate'}
                       </button>
                     </div>
                   </td>
@@ -806,6 +1132,71 @@ export const SuperAdminPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-ink/20 rounded-lg"
                 />
               </div>
+
+              {/* Subscription, Expiry & User Limit Controls */}
+              <div className="p-3.5 rounded-xl bg-paper/70 border border-ink/12 space-y-3">
+                <div className="font-semibold text-ink inline-flex items-center gap-1.5">
+                  <CalendarClock className="w-3.5 h-3.5 text-marigold-deep" />
+                  Subscription, Expiry &amp; User Limit Controls
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-ink mb-1">
+                      Account Expiry Date (optional)
+                    </label>
+                    <input
+                      type="date"
+                      value={form.accountExpiryDate}
+                      onChange={(e) => setForm({ ...form, accountExpiryDate: e.target.value })}
+                      className="w-full px-3 py-2 font-mono bg-white border border-ink/20 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-ink mb-1">
+                      Max Active Users Limit *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={form.maxUsers}
+                      onChange={(e) =>
+                        setForm({ ...form, maxUsers: sanitizeMaxUsers(e.target.value, 10) })
+                      }
+                      className="w-full px-3 py-2 font-mono bg-white border border-ink/20 rounded-lg"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.aiPackageSubscription}
+                      onChange={(e) =>
+                        setForm({ ...form, aiPackageSubscription: e.target.checked })
+                      }
+                      className="rounded border-ink/30 text-marigold"
+                    />
+                    <span className="font-medium text-ink">
+                      Enable AI Package Creation Subscription
+                    </span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.autoManageByExpiry}
+                      onChange={(e) =>
+                        setForm({ ...form, autoManageByExpiry: e.target.checked })
+                      }
+                      className="rounded border-ink/30 text-marigold"
+                    />
+                    <span className="font-medium text-ink">
+                      Auto enable/disable by expiry date
+                    </span>
+                  </label>
+                </div>
+              </div>
+
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"

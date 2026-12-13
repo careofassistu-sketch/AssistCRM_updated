@@ -52,12 +52,21 @@ const ROUTE_TITLES: Record<string, string> = {
 };
 
 export const Layout: React.FC = () => {
-  const { state, activeCompany, activeEmployee, activeRole, userCan, setActiveEmployee } = useCrm();
-  const { agencyUser, logoutAgency } = useAuth();
+  const {
+    state,
+    activeCompany,
+    activeEmployee,
+    activeRole,
+    userCan,
+    setActiveEmployee,
+    updateCompanySettings,
+  } = useCrm();
+  const { agencyUser, agencyToken, logoutAgency, fetchAgencyAccountPolicy } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [expiryBanner, setExpiryBanner] = useState<string | null>(null);
 
   // Lock CRM workspace strictly to the authenticated agency staff member's company & role
   useEffect(() => {
@@ -76,6 +85,50 @@ export const Layout: React.FC = () => {
       });
     }
   }, [agencyUser, activeEmployee?.id, activeCompany?.id, setActiveEmployee]);
+
+  // Synchronize authoritative Super Admin policy (AI subscription, expiry auto-disable, user limit) from server
+  useEffect(() => {
+    if (!agencyToken || !agencyUser) return;
+    let active = true;
+    fetchAgencyAccountPolicy().then(async (res) => {
+      if (!active) return;
+      if (res.accountDisabled) {
+        const portalCode = agencyUser.portalCode || getCompanyPortalCode(activeCompany);
+        await logoutAgency();
+        navigate(buildAgencyLoginPath(portalCode), { replace: true });
+        return;
+      }
+      if (res.ok && res.policy) {
+        updateCompanySettings(res.policy.companyId, {
+          status: res.policy.effectiveStatus,
+          aiPackageSubscription: res.policy.aiPackageSubscription,
+          accountExpiryDate: res.policy.accountExpiryDate,
+          autoManageByExpiry: res.policy.autoManageByExpiry,
+          maxUsers: res.policy.maxUsers,
+        });
+        if (
+          res.policy.accountExpiryDate &&
+          res.policy.daysRemaining !== null &&
+          res.policy.daysRemaining >= 0 &&
+          res.policy.daysRemaining <= 7
+        ) {
+          setExpiryBanner(
+            `Account subscription expires on ${res.policy.accountExpiryDate} (${
+              res.policy.daysRemaining === 0
+                ? 'today'
+                : `${res.policy.daysRemaining} day${res.policy.daysRemaining === 1 ? '' : 's'} left`
+            }). Contact your Super Admin to renew and avoid automatic deactivation.`
+          );
+        } else {
+          setExpiryBanner(null);
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agencyToken, agencyUser?.companyId]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -319,7 +372,13 @@ export const Layout: React.FC = () => {
 
         {activeCompany.status === 'suspended' && (
           <div className="bg-red-50 border-b border-red-200 px-4 lg:px-8 py-2.5 text-xs text-red-800 no-print">
-            This agency account is currently suspended. Contact platform support to restore Marketplace listings.
+            This agency account is currently suspended. Contact platform support to restore Marketplace listings and portal access.
+          </div>
+        )}
+
+        {expiryBanner && activeCompany.status === 'active' && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 lg:px-8 py-2.5 text-xs text-amber-900 no-print">
+            {expiryBanner}
           </div>
         )}
 

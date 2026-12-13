@@ -19,9 +19,9 @@ export const SuperAdminLoginPage: React.FC = () => {
   const { superAdminUser, fetchSuperAdminStatus, setupSuperAdmin, loginSuperAdmin } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTarget = resolveSafeSuperAdminTarget(
-    (location.state as { from?: unknown } | null)?.from
-  );
+  const locationState = location.state as { from?: unknown; reason?: unknown } | null;
+  const redirectTarget = resolveSafeSuperAdminTarget(locationState?.from);
+  const initialReason = typeof locationState?.reason === 'string' ? locationState.reason : '';
 
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envConfigured, setEnvConfigured] = useState(false);
@@ -32,7 +32,7 @@ export const SuperAdminLoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialReason);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {

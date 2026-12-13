@@ -13,6 +13,12 @@ import {
   encodeCompanyPortalCode,
   sanitizePortalCode,
 } from './src/utils/tenantCode';
+import {
+  DEFAULT_TENANT_POLICY,
+  evaluateTenantAccess,
+  sanitizeExpiryDate,
+  sanitizeMaxUsers,
+} from './src/utils/tenantPolicy';
 import { createDefaultWebsiteCms } from './src/data/websiteDefaults';
 import type {
   BlogPost,
@@ -84,6 +90,7 @@ interface StaffDirectoryEntry {
   email: string;
   roleId: number;
   roleName: string;
+  isActive?: boolean;
 }
 
 function staffKey(companyId: number, email: string): string {
@@ -160,6 +167,11 @@ interface TenantRegistryEntry {
   companyId: number;
   companyName: string;
   portalCode: string;
+  status: 'active' | 'suspended';
+  aiPackageSubscription: boolean;
+  accountExpiryDate: string;
+  autoManageByExpiry: boolean;
+  maxUsers: number;
 }
 
 // Minimal single-tenant metadata registry (maps opaque portalCode -> companyId; public endpoint never exposes numeric companyId)
@@ -170,6 +182,11 @@ const tenantRegistry = new Map<number, TenantRegistryEntry>([
       companyId: 1,
       companyName: 'Unique Destination',
       portalCode: encodeCompanyPortalCode(1),
+      status: 'active',
+      aiPackageSubscription: true,
+      accountExpiryDate: '',
+      autoManageByExpiry: true,
+      maxUsers: 10,
     },
   ],
   [
@@ -178,6 +195,11 @@ const tenantRegistry = new Map<number, TenantRegistryEntry>([
       companyId: 2,
       companyName: 'Himalayan Trails Co.',
       portalCode: encodeCompanyPortalCode(2),
+      status: 'active',
+      aiPackageSubscription: true,
+      accountExpiryDate: '',
+      autoManageByExpiry: true,
+      maxUsers: 5,
     },
   ],
 ]);
@@ -221,6 +243,17 @@ function loadAuthStore(): void {
             companyId: t.companyId,
             companyName: t.companyName,
             portalCode,
+            status: t.status === 'suspended' ? 'suspended' : 'active',
+            aiPackageSubscription:
+              typeof t.aiPackageSubscription === 'boolean'
+                ? t.aiPackageSubscription
+                : DEFAULT_TENANT_POLICY.aiPackageSubscription,
+            accountExpiryDate: sanitizeExpiryDate(t.accountExpiryDate),
+            autoManageByExpiry:
+              typeof t.autoManageByExpiry === 'boolean'
+                ? t.autoManageByExpiry
+                : DEFAULT_TENANT_POLICY.autoManageByExpiry,
+            maxUsers: sanitizeMaxUsers(t.maxUsers, DEFAULT_TENANT_POLICY.maxUsers),
           });
         }
       }
@@ -245,6 +278,7 @@ function loadAuthStore(): void {
             email,
             roleId: Number(s.roleId) || 1,
             roleName: String(s.roleName || 'Staff'),
+            isActive: s.isActive !== false,
           });
         }
       }
@@ -346,6 +380,70 @@ function findStaffByScope(email: string, requestedCompanyId?: number): StaffDire
     }
   }
   return matches;
+}
+
+function getOrDefaultTenantEntry(
+  companyId: number,
+  fallbackName = 'Agency',
+  fallbackPortalCode?: string
+): TenantRegistryEntry {
+  const existing = tenantRegistry.get(companyId);
+  if (existing) return existing;
+  return {
+    companyId,
+    companyName: fallbackName,
+    portalCode: sanitizePortalCode(fallbackPortalCode) ?? encodeCompanyPortalCode(companyId),
+    status: DEFAULT_TENANT_POLICY.status,
+    aiPackageSubscription: DEFAULT_TENANT_POLICY.aiPackageSubscription,
+    accountExpiryDate: DEFAULT_TENANT_POLICY.accountExpiryDate,
+    autoManageByExpiry: DEFAULT_TENANT_POLICY.autoManageByExpiry,
+    maxUsers: DEFAULT_TENANT_POLICY.maxUsers,
+  };
+}
+
+function countActiveStaffForCompany(companyId: number): number {
+  let count = 0;
+  for (const entry of staffDirectory.values()) {
+    if (entry.companyId === companyId && entry.isActive !== false) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function validateAgencyAccess(
+  companyId: number,
+  email?: string
+): {
+  ok: boolean;
+  error?: string;
+  tenant: TenantRegistryEntry;
+  access: ReturnType<typeof evaluateTenantAccess>;
+} {
+  const tenant = getOrDefaultTenantEntry(companyId);
+  const access = evaluateTenantAccess(tenant);
+
+  if (access.effectiveStatus === 'suspended') {
+    const error =
+      access.reason === 'expired_auto_disabled' && tenant.accountExpiryDate
+        ? `This agency account expired on ${tenant.accountExpiryDate} and was automatically disabled. Contact your platform Super Admin to renew.`
+        : 'This agency account is currently suspended. Contact your platform Super Admin to reactivate access.';
+    return { ok: false, error, tenant, access };
+  }
+
+  if (email) {
+    const staff = staffDirectory.get(staffKey(companyId, email));
+    if (staff && staff.isActive === false) {
+      return {
+        ok: false,
+        error: 'Your staff account has been deactivated by your Agency Admin.',
+        tenant,
+        access,
+      };
+    }
+  }
+
+  return { ok: true, tenant, access };
 }
 
 loadAuthStore();
@@ -679,6 +777,13 @@ function requireScope(allowedScopes: SessionScope[]) {
     if (!allowedScopes.includes(session.scope)) {
       res.status(403).json({ error: 'Access denied for this portal role.' });
       return;
+    }
+    if (session.scope === 'agency' && typeof session.companyId === 'number') {
+      const check = validateAgencyAccess(session.companyId, session.email);
+      if (!check.ok) {
+        res.status(403).json({ error: check.error, accountDisabled: true });
+        return;
+      }
     }
     req.session = session;
     next();
@@ -1289,6 +1394,11 @@ async function startServer() {
       return;
     }
     const entry = matches[0];
+    const accessCheck = validateAgencyAccess(entry.companyId, entry.email);
+    if (!accessCheck.ok) {
+      res.status(403).json({ error: accessCheck.error });
+      return;
+    }
     const key = staffKey(entry.companyId, entry.email);
 
     if (getEnvAgencyDefaultPassword().length > 0 || agencyPasswordHashes.has(key)) {
@@ -1401,6 +1511,12 @@ async function startServer() {
       return;
     }
 
+    const accessCheck = validateAgencyAccess(matchedEntry.companyId, matchedEntry.email);
+    if (!accessCheck.ok) {
+      res.status(403).json({ error: accessCheck.error });
+      return;
+    }
+
     const token = signToken({
       scope: 'agency',
       email: matchedEntry.email,
@@ -1467,13 +1583,42 @@ async function startServer() {
       }
 
       const key = staffKey(companyId, email);
-      const existingTenant = tenantRegistry.get(companyId);
+      const existingStaff = staffDirectory.get(key);
+      const nextIsActive = req.body?.isActive !== undefined ? Boolean(req.body.isActive) : true;
+      const existingTenant = getOrDefaultTenantEntry(
+        companyId,
+        companyName,
+        typeof req.body?.portalCode === 'string' ? req.body.portalCode : undefined
+      );
+
+      // Enforce per-company user limit when agency admin adds or reactivates a staff account
+      if (req.session?.scope === 'agency' && nextIsActive) {
+        const wasAlreadyActive = existingStaff ? existingStaff.isActive !== false : false;
+        if (!wasAlreadyActive) {
+          const activeCount = countActiveStaffForCompany(companyId);
+          if (activeCount >= existingTenant.maxUsers) {
+            res.status(403).json({
+              error: `User limit reached (${activeCount}/${existingTenant.maxUsers} active users). Contact Super Admin to increase your agency's user limit.`,
+              code: 'USER_LIMIT_REACHED',
+              activeCount,
+              maxUsers: existingTenant.maxUsers,
+            });
+            return;
+          }
+        }
+      }
+
       const portalCode =
         sanitizePortalCode(req.body?.portalCode) ??
-        existingTenant?.portalCode ??
+        existingTenant.portalCode ??
         encodeCompanyPortalCode(companyId);
 
-      tenantRegistry.set(companyId, { companyId, companyName, portalCode });
+      tenantRegistry.set(companyId, {
+        ...existingTenant,
+        companyId,
+        companyName,
+        portalCode,
+      });
 
       staffDirectory.set(key, {
         employeeId,
@@ -1483,6 +1628,7 @@ async function startServer() {
         email,
         roleId,
         roleName,
+        isActive: nextIsActive,
       });
 
       if (password.length >= 6) {
@@ -1496,7 +1642,138 @@ async function startServer() {
         companyId,
         portalCode,
         email,
+        isActive: nextIsActive,
         passwordSet: agencyPasswordHashes.has(key),
+        activeStaffCount: countActiveStaffForCompany(companyId),
+        maxUsers: existingTenant.maxUsers,
+      });
+    }
+  );
+
+  // ---------------- TENANT GOVERNANCE POLICIES (AI SUBSCRIPTION, EXPIRY AUTO-DISABLE, USER LIMIT) ----------------
+
+  app.get(
+    '/api/super-admin/tenants/policies',
+    requireScope(['super_admin']),
+    (_req: AuthedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const policies = Array.from(tenantRegistry.values()).map((t) => {
+        const access = evaluateTenantAccess(t);
+        return {
+          ...t,
+          effectiveStatus: access.effectiveStatus,
+          isExpired: access.isExpired,
+          daysRemaining: access.daysRemaining,
+          accessReason: access.reason,
+          activeStaffCount: countActiveStaffForCompany(t.companyId),
+        };
+      });
+      res.json({ ok: true, policies });
+    }
+  );
+
+  app.put(
+    '/api/super-admin/tenants/:companyId/policy',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const companyId = Number(req.params.companyId);
+      if (!Number.isInteger(companyId) || companyId <= 0) {
+        res.status(400).json({ error: 'Valid company ID is required.' });
+        return;
+      }
+
+      const prev = getOrDefaultTenantEntry(
+        companyId,
+        typeof req.body?.companyName === 'string' && req.body.companyName.trim()
+          ? req.body.companyName.trim()
+          : `Agency #${companyId}`,
+        typeof req.body?.portalCode === 'string' ? req.body.portalCode : undefined
+      );
+
+      const companyName =
+        typeof req.body?.companyName === 'string' && req.body.companyName.trim()
+          ? req.body.companyName.trim().slice(0, 140)
+          : prev.companyName;
+      const portalCode = sanitizePortalCode(req.body?.portalCode) ?? prev.portalCode;
+      const aiPackageSubscription =
+        typeof req.body?.aiPackageSubscription === 'boolean'
+          ? req.body.aiPackageSubscription
+          : prev.aiPackageSubscription;
+      const accountExpiryDate =
+        req.body?.accountExpiryDate !== undefined
+          ? sanitizeExpiryDate(req.body.accountExpiryDate)
+          : prev.accountExpiryDate;
+      const autoManageByExpiry =
+        typeof req.body?.autoManageByExpiry === 'boolean'
+          ? req.body.autoManageByExpiry
+          : prev.autoManageByExpiry;
+      const maxUsers =
+        req.body?.maxUsers !== undefined
+          ? sanitizeMaxUsers(req.body.maxUsers, prev.maxUsers)
+          : prev.maxUsers;
+      const requestedStatus: 'active' | 'suspended' =
+        req.body?.status === 'suspended'
+          ? 'suspended'
+          : req.body?.status === 'active'
+          ? 'active'
+          : prev.status;
+
+      const access = evaluateTenantAccess({
+        status: requestedStatus,
+        accountExpiryDate,
+        autoManageByExpiry,
+      });
+
+      const updated: TenantRegistryEntry = {
+        companyId,
+        companyName,
+        portalCode,
+        status: access.effectiveStatus,
+        aiPackageSubscription,
+        accountExpiryDate,
+        autoManageByExpiry,
+        maxUsers,
+      };
+
+      tenantRegistry.set(companyId, updated);
+      persistAuthStore();
+
+      res.json({
+        ok: true,
+        policy: {
+          ...updated,
+          effectiveStatus: access.effectiveStatus,
+          isExpired: access.isExpired,
+          daysRemaining: access.daysRemaining,
+          accessReason: access.reason,
+          activeStaffCount: countActiveStaffForCompany(companyId),
+        },
+      });
+    }
+  );
+
+  app.get(
+    '/api/agency/account-policy',
+    requireScope(['agency']),
+    (req: AuthedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const companyId = Number(req.session?.companyId);
+      const tenant = getOrDefaultTenantEntry(companyId);
+      const access = evaluateTenantAccess(tenant);
+      res.json({
+        ok: true,
+        policy: {
+          companyId: tenant.companyId,
+          status: tenant.status,
+          effectiveStatus: access.effectiveStatus,
+          aiPackageSubscription: tenant.aiPackageSubscription,
+          accountExpiryDate: tenant.accountExpiryDate,
+          autoManageByExpiry: tenant.autoManageByExpiry,
+          isExpired: access.isExpired,
+          daysRemaining: access.daysRemaining,
+          maxUsers: tenant.maxUsers,
+          activeStaffCount: countActiveStaffForCompany(companyId),
+        },
       });
     }
   );
@@ -1526,6 +1803,17 @@ async function startServer() {
     '/api/ai/generate-package',
     requireScope(['agency']),
     async (req: AuthedRequest, res: Response) => {
+      const companyId = Number(req.session?.companyId);
+      const tenant = getOrDefaultTenantEntry(companyId);
+      if (!tenant.aiPackageSubscription) {
+        res.status(403).json({
+          error:
+            'AI Package Creation subscription is disabled for your agency account. Contact your platform Super Admin to activate it.',
+          code: 'AI_SUBSCRIPTION_DISABLED',
+        });
+        return;
+      }
+
       const prompt = String(req.body?.prompt || '').trim();
       const destinationHint = String(req.body?.destination || '').trim() || undefined;
       const durationDaysHint = req.body?.durationDays ? Number(req.body.durationDays) : undefined;
@@ -2187,6 +2475,10 @@ export function injectQuery(url, queryToInject) {
 }
 export class ErrorOverlay extends HTMLElement {}
 `);
+    });
+
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
     });
 
     app.use(vite.middlewares);

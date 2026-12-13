@@ -59,6 +59,10 @@ export interface Company {
   marketplaceOptIn: boolean;
   marketplaceTier: MarketplaceTier;
   rankOrder: number;
+  aiPackageSubscription?: boolean;
+  accountExpiryDate?: string;
+  autoManageByExpiry?: boolean;
+  maxUsers?: number;
   itineraryDefaults: ItineraryDefaults;
   whatsappConfig: WhatsAppConfig;
   createdAt: string;

@@ -24,6 +24,22 @@ export interface TenantPublicInfo {
   companyName: string;
 }
 
+export interface TenantPolicyRecord {
+  companyId: number;
+  companyName?: string;
+  portalCode?: string;
+  status: 'active' | 'suspended';
+  effectiveStatus: 'active' | 'suspended';
+  aiPackageSubscription: boolean;
+  accountExpiryDate: string;
+  autoManageByExpiry: boolean;
+  isExpired: boolean;
+  daysRemaining: number | null;
+  accessReason?: 'active' | 'auto_enabled' | 'expired_auto_disabled' | 'manual_suspended';
+  maxUsers: number;
+  activeStaffCount: number;
+}
+
 export interface AiPackageDraft {
   name: string;
   destination: string;
@@ -85,8 +101,41 @@ interface AuthContextValue {
     companyName: string;
     roleId: number;
     roleName: string;
+    isActive?: boolean;
     portal: 'agency' | 'super_admin';
-  }) => Promise<{ ok: boolean; error?: string }>;
+  }) => Promise<{ ok: boolean; error?: string; code?: string }>;
+
+  fetchTenantPolicies: () => Promise<{
+    ok: boolean;
+    unauthorized?: boolean;
+    policies?: TenantPolicyRecord[];
+    error?: string;
+  }>;
+
+  updateTenantPolicy: (
+    companyId: number,
+    patch: {
+      companyName?: string;
+      portalCode?: string;
+      status?: 'active' | 'suspended';
+      aiPackageSubscription?: boolean;
+      accountExpiryDate?: string;
+      autoManageByExpiry?: boolean;
+      maxUsers?: number;
+    }
+  ) => Promise<{
+    ok: boolean;
+    unauthorized?: boolean;
+    policy?: TenantPolicyRecord;
+    error?: string;
+  }>;
+
+  fetchAgencyAccountPolicy: () => Promise<{
+    ok: boolean;
+    accountDisabled?: boolean;
+    policy?: TenantPolicyRecord;
+    error?: string;
+  }>;
 
   generatePackageWithAI: (input: {
     prompt: string;
@@ -271,11 +320,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
         body: JSON.stringify(input),
       });
-      const data = await res.json();
-      if (!res.ok) return { ok: false, error: data.error || 'Failed to register staff.' };
+      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      if (!res.ok) return { ok: false, error: data.error || 'Failed to register staff.', code: data.code };
       return { ok: true };
     } catch {
       return { ok: false, error: 'Unable to register staff on server.' };
+    }
+  };
+
+  const fetchTenantPolicies: AuthContextValue['fetchTenantPolicies'] = async () => {
+    if (!superAdminToken) return { ok: false, unauthorized: true, error: 'Not authenticated.' };
+    try {
+      const res = await fetch('/api/super-admin/tenants/policies', {
+        headers: { Authorization: `Bearer ${superAdminToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        policies?: TenantPolicyRecord[];
+        error?: string;
+      };
+      if (res.status === 401) {
+        return { ok: false, unauthorized: true, error: data.error || 'Session expired.' };
+      }
+      if (!res.ok || !data.policies) {
+        return { ok: false, error: data.error || 'Unable to load tenant policies.' };
+      }
+      return { ok: true, policies: data.policies };
+    } catch {
+      return { ok: false, error: 'Network error while loading tenant policies.' };
+    }
+  };
+
+  const updateTenantPolicy: AuthContextValue['updateTenantPolicy'] = async (companyId, patch) => {
+    if (!superAdminToken) return { ok: false, unauthorized: true, error: 'Not authenticated.' };
+    try {
+      const res = await fetch(`/api/super-admin/tenants/${encodeURIComponent(String(companyId))}/policy`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${superAdminToken}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        policy?: TenantPolicyRecord;
+        error?: string;
+      };
+      if (res.status === 401) {
+        return { ok: false, unauthorized: true, error: data.error || 'Session expired.' };
+      }
+      if (!res.ok || !data.policy) {
+        return { ok: false, error: data.error || 'Unable to save tenant policy.' };
+      }
+      return { ok: true, policy: data.policy };
+    } catch {
+      return { ok: false, error: 'Network error while saving tenant policy.' };
+    }
+  };
+
+  const fetchAgencyAccountPolicy: AuthContextValue['fetchAgencyAccountPolicy'] = async () => {
+    if (!agencyToken) return { ok: false, error: 'Not authenticated.' };
+    try {
+      const res = await fetch('/api/agency/account-policy', {
+        headers: { Authorization: `Bearer ${agencyToken}` },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        accountDisabled?: boolean;
+        policy?: TenantPolicyRecord;
+        error?: string;
+      };
+      if (res.status === 403 && data.accountDisabled) {
+        return { ok: false, accountDisabled: true, error: data.error || 'Account disabled.' };
+      }
+      if (!res.ok || !data.policy) {
+        return { ok: false, error: data.error || 'Unable to load agency account policy.' };
+      }
+      return { ok: true, policy: data.policy };
+    } catch {
+      return { ok: false, error: 'Network error while checking agency policy.' };
     }
   };
 
@@ -365,6 +489,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginSuperAdmin,
         logoutSuperAdmin,
         registerStaffCredential,
+        fetchTenantPolicies,
+        updateTenantPolicy,
+        fetchAgencyAccountPolicy,
         generatePackageWithAI,
       }}
     >

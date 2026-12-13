@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Edit3,
@@ -77,7 +77,8 @@ function createEmptyBlogDraft(): Omit<BlogPost, 'id' | 'updatedAt'> {
 }
 
 export const WebsiteCmsPage: React.FC = () => {
-  const { superAdminToken } = useAuth();
+  const { superAdminToken, logoutSuperAdmin } = useAuth();
+  const navigate = useNavigate();
   const {
     cms: publicCms,
     fetchAdminCms,
@@ -108,28 +109,43 @@ export const WebsiteCmsPage: React.FC = () => {
   );
   const [blogEditorTab, setBlogEditorTab] = useState<'write' | 'preview' | 'seo'>('write');
   const [savingBlog, setSavingBlog] = useState(false);
+  const [blogError, setBlogError] = useState<string | null>(null);
+
+  const handleUnauthorized = useCallback(
+    async (msg?: string) => {
+      await logoutSuperAdmin();
+      navigate('/super-admin/login', {
+        replace: true,
+        state: {
+          from: '/super-admin/website',
+          reason: msg || 'Your Super Admin session expired. Please sign in again.',
+        },
+      });
+    },
+    [logoutSuperAdmin, navigate]
+  );
+
+  const loadAdminCms = useCallback(async () => {
+    if (!superAdminToken) return;
+    setLoading(true);
+    setError(null);
+    const res = await fetchAdminCms(superAdminToken);
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
+    if (res.ok && res.cms) {
+      setDraft(res.cms);
+      setDemoRequests(res.demoRequests ?? []);
+    } else if (res.error) {
+      setError(res.error);
+    }
+    setLoading(false);
+  }, [superAdminToken, fetchAdminCms, handleUnauthorized]);
 
   useEffect(() => {
-    if (!superAdminToken) return;
-    let active = true;
-    setLoading(true);
-    fetchAdminCms(superAdminToken)
-      .then((res) => {
-        if (!active) return;
-        if (res.ok && res.cms) {
-          setDraft(res.cms);
-          setDemoRequests(res.demoRequests ?? []);
-        } else if (res.error) {
-          setError(res.error);
-        }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [superAdminToken, fetchAdminCms]);
+    void loadAdminCms();
+  }, [loadAdminCms]);
 
   const flashNotice = (msg: string) => {
     setError(null);
@@ -143,6 +159,10 @@ export const WebsiteCmsPage: React.FC = () => {
     setError(null);
     const res = await saveCms(superAdminToken, draft);
     setSaving(false);
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
     if (!res.ok || !res.cms) {
       setError(res.error || 'Could not save website changes.');
       return;
@@ -154,12 +174,14 @@ export const WebsiteCmsPage: React.FC = () => {
   const openNewBlog = () => {
     setEditingBlogId(null);
     setBlogForm(createEmptyBlogDraft());
+    setBlogError(null);
     setBlogEditorTab('write');
     setBlogModalOpen(true);
   };
 
   const openEditBlog = (post: BlogPost) => {
     setEditingBlogId(post.id);
+    setBlogError(null);
     setBlogForm({
       slug: post.slug,
       title: post.title,
@@ -183,7 +205,8 @@ export const WebsiteCmsPage: React.FC = () => {
     e.preventDefault();
     if (!superAdminToken) return;
     if (!blogForm.title.trim() || !blogForm.content.trim()) {
-      setError('Blog title and article content are required.');
+      setBlogError('Blog title and article content are required.');
+      setBlogEditorTab('write');
       return;
     }
 
@@ -200,6 +223,7 @@ export const WebsiteCmsPage: React.FC = () => {
     };
 
     setSavingBlog(true);
+    setBlogError(null);
     setError(null);
     const payload = { ...blogForm, seo: preparedSeo };
     const res = editingBlogId
@@ -207,8 +231,13 @@ export const WebsiteCmsPage: React.FC = () => {
       : await createBlogPost(superAdminToken, payload);
     setSavingBlog(false);
 
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
+
     if (!res.ok || !res.cms) {
-      setError(res.error || 'Could not save blog post.');
+      setBlogError(res.error || 'Could not save blog post.');
       return;
     }
 
@@ -224,6 +253,10 @@ export const WebsiteCmsPage: React.FC = () => {
   const handleDeleteBlog = async (post: BlogPost) => {
     if (!superAdminToken) return;
     const res = await deleteBlogPost(superAdminToken, post.id);
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
     if (!res.ok || !res.cms) {
       setError(res.error || 'Could not delete blog post.');
       return;
@@ -235,6 +268,10 @@ export const WebsiteCmsPage: React.FC = () => {
   const handleChangeLeadStatus = async (id: string, status: WebsiteDemoRequest['status']) => {
     if (!superAdminToken) return;
     const res = await updateDemoRequestStatus(superAdminToken, id, status);
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
     if (!res.ok) {
       setError(res.error || 'Could not update demo request status.');
       return;
@@ -245,6 +282,10 @@ export const WebsiteCmsPage: React.FC = () => {
   const handleRemoveLead = async (id: string) => {
     if (!superAdminToken) return;
     const res = await deleteDemoRequest(superAdminToken, id);
+    if (res.unauthorized) {
+      await handleUnauthorized(res.error);
+      return;
+    }
     if (!res.ok) {
       setError(res.error || 'Could not remove demo request.');
       return;
@@ -303,8 +344,15 @@ export const WebsiteCmsPage: React.FC = () => {
       )}
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
-          {error}
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex flex-wrap items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadAdminCms()}
+            className="px-3 py-1 rounded-lg border border-red-300 bg-white hover:bg-red-50 text-red-800 font-semibold"
+          >
+            Retry
+          </button>
         </div>
       )}
 
@@ -1965,6 +2013,11 @@ export const WebsiteCmsPage: React.FC = () => {
               onSubmit={handleSaveBlog}
               className="flex-1 overflow-y-auto p-6 space-y-4 text-xs"
             >
+              {blogError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700">
+                  {blogError}
+                </div>
+              )}
               {blogEditorTab === 'write' && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

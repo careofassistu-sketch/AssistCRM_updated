@@ -116,9 +116,17 @@ export const PackagesPage: React.FC = () => {
     setPkgModalOpen(true);
   };
 
+  const aiSubscriptionEnabled = activeCompany.aiPackageSubscription !== false;
+
   const handleAiGenerate = async () => {
     setAiError('');
     setAiMeta(null);
+    if (!aiSubscriptionEnabled) {
+      setAiError(
+        'AI Package Creation subscription is currently disabled for your agency account. Contact your platform Super Admin to enable it.'
+      );
+      return;
+    }
     if (aiPrompt.trim().length < 3) {
       setAiError('Describe the tour first (e.g. "Ladakh 6N7D honeymoon package with luxury camps").');
       return;
@@ -569,48 +577,60 @@ export const PackagesPage: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-ink flex items-center gap-1.5">
                     <Sparkles className="w-4 h-4 text-marigold-deep" />
-                    Generate Description, Inclusions & Day Plan with AI / GPT
+                    Generate Description, Inclusions &amp; Day Plan with AI / GPT
                   </div>
-                  <span className="text-[10px] text-slate-ink font-mono">
-                    Server API · OpenAI GPT / Gemini
+                  <span
+                    className={`text-[10px] font-mono font-semibold ${
+                      aiSubscriptionEnabled ? 'text-pine' : 'text-red-700'
+                    }`}
+                  >
+                    {aiSubscriptionEnabled ? 'AI Subscription Active' : 'AI Subscription Disabled'}
                   </span>
                 </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={aiPrompt}
-                    onChange={(e) => setAiPrompt(e.target.value)}
-                    placeholder='e.g. "Ladakh 6N7D honeymoon package" or "Kerala 4D backwaters family tour"'
-                    className="flex-1 px-3 py-2 bg-white border border-ink/20 rounded-lg focus:outline-none focus:border-marigold"
-                  />
-                  <button
-                    type="button"
-                    disabled={aiLoading}
-                    onClick={handleAiGenerate}
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-ink hover:bg-ink-soft disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0"
-                  >
-                    {aiLoading ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Generating...
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5 text-marigold" />
-                        Generate Draft
-                      </>
+                {!aiSubscriptionEnabled ? (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                    AI package generation is not active on your agency subscription. You can still create and edit packages manually below, or ask your Super Admin to enable AI Package Subscription for your account.
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={aiPrompt}
+                        onChange={(e) => setAiPrompt(e.target.value)}
+                        placeholder='e.g. "Ladakh 6N7D honeymoon package" or "Kerala 4D backwaters family tour"'
+                        className="flex-1 px-3 py-2 bg-white border border-ink/20 rounded-lg focus:outline-none focus:border-marigold"
+                      />
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={handleAiGenerate}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-ink hover:bg-ink-soft disabled:opacity-50 text-white font-semibold whitespace-nowrap shrink-0"
+                      >
+                        {aiLoading ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            Generating...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5 text-marigold" />
+                            Generate Draft
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {aiError && (
+                      <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                        {aiError}
+                      </div>
                     )}
-                  </button>
-                </div>
-                {aiError && (
-                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
-                    {aiError}
-                  </div>
-                )}
-                {aiMeta && (
-                  <div className="p-2.5 rounded-lg bg-pine/10 border border-pine/20 text-pine">
-                    {aiMeta}
-                  </div>
+                    {aiMeta && (
+                      <div className="p-2.5 rounded-lg bg-pine/10 border border-pine/20 text-pine">
+                        {aiMeta}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
