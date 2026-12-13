@@ -662,6 +662,7 @@ const ALLOWLISTED_ROOT_FILES = [
   'nginx.conf.example',
   'DEPLOYMENT.md',
   'HOSTINGER_DEPLOYMENT.md',
+  'TRAINING_WORKFLOW_GUIDE.md',
   'database/schema.sql',
 ];
 
