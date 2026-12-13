@@ -13,6 +13,14 @@ import {
   encodeCompanyPortalCode,
   sanitizePortalCode,
 } from './src/utils/tenantCode';
+import { createDefaultWebsiteCms } from './src/data/websiteDefaults';
+import type {
+  BlogPost,
+  SeoMeta,
+  WebsiteCmsData,
+  WebsiteDemoRequest,
+  WebsitePageKey,
+} from './src/types/website';
 
 function resolvePort(): number {
   const idx = process.argv.indexOf('--port');
@@ -39,6 +47,7 @@ function resolveRootDir(): string {
 const ROOT_DIR = resolveRootDir();
 const AUTH_STORE_DIR = path.join(ROOT_DIR, 'data');
 const AUTH_STORE_PATH = path.join(AUTH_STORE_DIR, 'auth-store.json');
+const WEBSITE_CMS_PATH = path.join(AUTH_STORE_DIR, 'website-cms.json');
 
 const PORT = resolvePort();
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -340,6 +349,265 @@ function findStaffByScope(email: string, requestedCompanyId?: number): StaffDire
 }
 
 loadAuthStore();
+
+// ---------------- PERSISTENT WEBSITE CMS, BLOG & SEO STORE ----------------
+
+interface PersistedWebsiteStore {
+  version: 1;
+  cms: WebsiteCmsData;
+  demoRequests: WebsiteDemoRequest[];
+}
+
+let websiteCmsStore: WebsiteCmsData = createDefaultWebsiteCms();
+let websiteDemoRequests: WebsiteDemoRequest[] = [];
+const demoRequestRateLimits = new Map<string, number[]>();
+
+function sanitizeSlug(raw: unknown): string {
+  const cleaned = String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '')
+    .slice(0, 90);
+  return cleaned || `post-${Date.now()}`;
+}
+
+function sanitizeSafeUrlString(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (!val) return '';
+  if (val.startsWith('media:') && /^media:[a-z0-9_-]{2,40}$/i.test(val)) return val;
+  if (val.startsWith('/') && !val.startsWith('//')) return val.slice(0, 300);
+  if (val.startsWith('#')) return val.slice(0, 120);
+  try {
+    const parsed = new URL(val);
+    if (
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:' ||
+      parsed.protocol === 'mailto:' ||
+      parsed.protocol === 'tel:'
+    ) {
+      return parsed.toString().slice(0, 400);
+    }
+  } catch {
+    // Reject unsafe protocols like javascript: or data:
+  }
+  return '';
+}
+
+function sanitizeSeoMeta(raw: unknown, fallback: SeoMeta): SeoMeta {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<SeoMeta>) : {};
+  const validRobots = ['index,follow', 'noindex,follow', 'noindex,nofollow'] as const;
+  const validSchemas = [
+    'SoftwareApplication',
+    'WebPage',
+    'Blog',
+    'Article',
+    'ContactPage',
+    'FAQPage',
+  ] as const;
+
+  return {
+    title: String(obj.title ?? fallback.title).trim().slice(0, 140) || fallback.title,
+    description: String(obj.description ?? fallback.description).trim().slice(0, 320),
+    keywords: String(obj.keywords ?? fallback.keywords).trim().slice(0, 320),
+    canonicalUrl: sanitizeSafeUrlString(obj.canonicalUrl ?? fallback.canonicalUrl),
+    robots: validRobots.includes(obj.robots as (typeof validRobots)[number])
+      ? (obj.robots as SeoMeta['robots'])
+      : fallback.robots,
+    ogTitle: String(obj.ogTitle ?? fallback.ogTitle).trim().slice(0, 140),
+    ogDescription: String(obj.ogDescription ?? fallback.ogDescription).trim().slice(0, 320),
+    ogImage: sanitizeSafeUrlString(obj.ogImage ?? fallback.ogImage) || fallback.ogImage,
+    twitterCard: obj.twitterCard === 'summary' ? 'summary' : 'summary_large_image',
+    schemaType: validSchemas.includes(obj.schemaType as (typeof validSchemas)[number])
+      ? (obj.schemaType as SeoMeta['schemaType'])
+      : fallback.schemaType,
+  };
+}
+
+function loadWebsiteCmsStore(): void {
+  try {
+    if (!fs.existsSync(WEBSITE_CMS_PATH)) return;
+    const raw = fs.readFileSync(WEBSITE_CMS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedWebsiteStore>;
+    if (!parsed || typeof parsed !== 'object') return;
+    const defaults = createDefaultWebsiteCms();
+    if (parsed.cms && typeof parsed.cms === 'object') {
+      websiteCmsStore = {
+        ...defaults,
+        ...parsed.cms,
+        hero: { ...defaults.hero, ...(parsed.cms.hero || {}) },
+        capabilitiesSection: {
+          ...defaults.capabilitiesSection,
+          ...(parsed.cms.capabilitiesSection || {}),
+        },
+        workflowShowcase: {
+          ...defaults.workflowShowcase,
+          ...(parsed.cms.workflowShowcase || {}),
+        },
+        caseStudiesSection: {
+          ...defaults.caseStudiesSection,
+          ...(parsed.cms.caseStudiesSection || {}),
+        },
+        pricingSection: {
+          ...defaults.pricingSection,
+          ...(parsed.cms.pricingSection || {}),
+        },
+        faqSection: {
+          ...defaults.faqSection,
+          ...(parsed.cms.faqSection || {}),
+        },
+        featuresPage: {
+          ...defaults.featuresPage,
+          ...(parsed.cms.featuresPage || {}),
+        },
+        contactPage: {
+          ...defaults.contactPage,
+          ...(parsed.cms.contactPage || {}),
+        },
+        footer: {
+          ...defaults.footer,
+          ...(parsed.cms.footer || {}),
+        },
+        pageSeo: {
+          home: sanitizeSeoMeta(parsed.cms.pageSeo?.home, defaults.pageSeo.home),
+          features: sanitizeSeoMeta(parsed.cms.pageSeo?.features, defaults.pageSeo.features),
+          pricing: sanitizeSeoMeta(parsed.cms.pageSeo?.pricing, defaults.pageSeo.pricing),
+          blog: sanitizeSeoMeta(parsed.cms.pageSeo?.blog, defaults.pageSeo.blog),
+          contact: sanitizeSeoMeta(parsed.cms.pageSeo?.contact, defaults.pageSeo.contact),
+        },
+        blogs: Array.isArray(parsed.cms.blogs) ? parsed.cms.blogs : defaults.blogs,
+      };
+    }
+    if (Array.isArray(parsed.demoRequests)) {
+      websiteDemoRequests = parsed.demoRequests;
+    }
+  } catch (err) {
+    console.warn('Could not load persisted website CMS; using defaults:', err);
+  }
+}
+
+function persistWebsiteCmsStore(): void {
+  try {
+    if (!fs.existsSync(AUTH_STORE_DIR)) {
+      fs.mkdirSync(AUTH_STORE_DIR, { recursive: true, mode: 0o700 });
+    }
+    const payload: PersistedWebsiteStore = {
+      version: 1,
+      cms: websiteCmsStore,
+      demoRequests: websiteDemoRequests,
+    };
+    const tmpPath = `${WEBSITE_CMS_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, WEBSITE_CMS_PATH);
+  } catch (err) {
+    console.warn('Could not persist website CMS:', err);
+  }
+}
+
+loadWebsiteCmsStore();
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function resolveRequestOrigin(req: Request): string {
+  if (process.env.APP_URL && /^https?:\/\//i.test(process.env.APP_URL)) {
+    return process.env.APP_URL.replace(/\/+$/, '');
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+  const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+function resolveSeoForPath(pathname: string): { seo: SeoMeta; blog?: BlogPost } | null {
+  const cleanPath = pathname.replace(/\/+$/, '') || '/';
+  const map: Record<string, WebsitePageKey> = {
+    '/': 'home',
+    '/features': 'features',
+    '/pricing': 'pricing',
+    '/blog': 'blog',
+    '/contact': 'contact',
+  };
+  if (map[cleanPath]) {
+    return { seo: websiteCmsStore.pageSeo[map[cleanPath]] };
+  }
+  if (cleanPath.startsWith('/blog/')) {
+    const slug = decodeURIComponent(cleanPath.slice('/blog/'.length));
+    const post = websiteCmsStore.blogs.find((b) => b.slug === slug && b.status === 'published');
+    if (post) {
+      return { seo: post.seo, blog: post };
+    }
+  }
+  return null;
+}
+
+function injectDynamicSeoIntoHtml(html: string, req: Request): string {
+  const resolved = resolveSeoForPath(req.path);
+  if (!resolved) return html;
+  const { seo, blog } = resolved;
+  const origin = resolveRequestOrigin(req);
+  const canonical =
+    seo.canonicalUrl && /^https?:\/\//i.test(seo.canonicalUrl)
+      ? seo.canonicalUrl
+      : `${origin}${req.path === '/' ? '/' : req.path}`;
+  const title = seo.title || websiteCmsStore.brandName;
+  const description = seo.description || '';
+  const ogTitle = seo.ogTitle || title;
+  const ogDescription = seo.ogDescription || description;
+
+  const jsonLdObj: Record<string, unknown> =
+    blog && seo.schemaType === 'Article'
+      ? {
+          '@context': 'https://schema.org',
+          '@type': 'Article',
+          headline: blog.title,
+          description: ogDescription,
+          datePublished: blog.publishedAt,
+          dateModified: blog.updatedAt,
+          author: { '@type': 'Person', name: blog.authorName },
+          publisher: { '@type': 'Organization', name: websiteCmsStore.brandName },
+          mainEntityOfPage: canonical,
+        }
+      : {
+          '@context': 'https://schema.org',
+          '@type': seo.schemaType || 'WebPage',
+          name: title,
+          description,
+          url: canonical,
+        };
+
+  const jsonLdString = JSON.stringify(jsonLdObj).replace(/</g, '\\u003c');
+  const injectedHead = [
+    `<title>${escapeHtmlAttr(title)}</title>`,
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`,
+    seo.keywords ? `<meta name="keywords" content="${escapeHtmlAttr(seo.keywords)}" />` : '',
+    `<meta name="robots" content="${escapeHtmlAttr(seo.robots || 'index,follow')}" />`,
+    `<link rel="canonical" href="${escapeHtmlAttr(canonical)}" />`,
+    `<meta property="og:type" content="${seo.schemaType === 'Article' ? 'article' : 'website'}" />`,
+    `<meta property="og:site_name" content="${escapeHtmlAttr(websiteCmsStore.brandName)}" />`,
+    `<meta property="og:title" content="${escapeHtmlAttr(ogTitle)}" />`,
+    `<meta property="og:description" content="${escapeHtmlAttr(ogDescription)}" />`,
+    `<meta property="og:url" content="${escapeHtmlAttr(canonical)}" />`,
+    `<meta name="twitter:card" content="${escapeHtmlAttr(seo.twitterCard || 'summary_large_image')}" />`,
+    `<meta name="twitter:title" content="${escapeHtmlAttr(ogTitle)}" />`,
+    `<meta name="twitter:description" content="${escapeHtmlAttr(ogDescription)}" />`,
+    `<script id="assist-crm-dynamic-jsonld" type="application/ld+json">${jsonLdString}</script>`,
+  ]
+    .filter(Boolean)
+    .join('\n    ');
+
+  let out = html.replace(/<title>[\s\S]*?<\/title>/i, '');
+  out = out.replace(/<meta\s+name="(description|keywords|robots|twitter:card|twitter:title|twitter:description)"[^>]*>\s*/gi, '');
+  out = out.replace(/<meta\s+property="og:(title|description|type|url|site_name)"[^>]*>\s*/gi, '');
+  return out.replace(/<\/head>/i, `    ${injectedHead}\n  </head>`);
+}
 
 function hashPassword(password: string): StoredPassword {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -1291,6 +1559,549 @@ async function startServer() {
     }
   );
 
+  // ---------------- DYNAMIC WEBSITE CMS, BLOG & SEO ROUTES ----------------
+
+  app.get('/api/website/cms', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      cms: {
+        ...websiteCmsStore,
+        blogs: websiteCmsStore.blogs.filter((b) => b.status === 'published'),
+      },
+    });
+  });
+
+  app.post('/api/website/demo-request', (req: Request, res: Response) => {
+    // Honeypot check
+    if (String(req.body?.website || '').trim() !== '') {
+      res.json({ ok: true });
+      return;
+    }
+
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || 'unknown').split(',')[0].trim();
+    const now = Date.now();
+    const recent = (demoRequestRateLimits.get(ip) || []).filter((ts) => now - ts < 60 * 60 * 1000);
+    if (recent.length >= 10) {
+      res.status(429).json({
+        error: 'Too many demo requests from this connection. Please try again later or email us directly.',
+      });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    const agencyName = String(req.body?.agencyName || '').trim().slice(0, 160);
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 160);
+    const phone = String(req.body?.phone || '').trim().slice(0, 40);
+    const teamSize = String(req.body?.teamSize || '1–5 staff').trim().slice(0, 60);
+    const message = String(req.body?.message || '').trim().slice(0, 1500);
+
+    if (!name || !email || !email.includes('@') || !phone) {
+      res.status(400).json({ error: 'Name, valid work email, and phone number are required.' });
+      return;
+    }
+
+    recent.push(now);
+    demoRequestRateLimits.set(ip, recent);
+
+    const entry: WebsiteDemoRequest = {
+      id: `demo_${crypto.randomBytes(6).toString('hex')}`,
+      name,
+      agencyName: agencyName || 'Independent Travel Agency',
+      email,
+      phone,
+      teamSize,
+      message,
+      status: 'new',
+      createdAt: new Date().toISOString(),
+    };
+
+    websiteDemoRequests = [entry, ...websiteDemoRequests].slice(0, 200);
+    persistWebsiteCmsStore();
+    res.json({ ok: true, id: entry.id });
+  });
+
+  app.get(
+    '/api/website/admin/cms',
+    requireScope(['super_admin']),
+    (_req: AuthedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        cms: websiteCmsStore,
+        demoRequests: websiteDemoRequests,
+      });
+    }
+  );
+
+  app.put(
+    '/api/website/cms',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const incoming = req.body?.cms as Partial<WebsiteCmsData> | undefined;
+      if (!incoming || typeof incoming !== 'object') {
+        res.status(400).json({ error: 'Website CMS payload is required.' });
+        return;
+      }
+
+      const defaults = createDefaultWebsiteCms();
+      const prev = websiteCmsStore;
+
+      const safeHero = {
+        eyebrow: String(incoming.hero?.eyebrow ?? prev.hero.eyebrow).trim().slice(0, 160),
+        headline: String(incoming.hero?.headline ?? prev.hero.headline).trim().slice(0, 240),
+        subheadline: String(incoming.hero?.subheadline ?? prev.hero.subheadline).trim().slice(0, 500),
+        primaryCtaLabel: String(incoming.hero?.primaryCtaLabel ?? prev.hero.primaryCtaLabel).trim().slice(0, 60),
+        primaryCtaUrl:
+          sanitizeSafeUrlString(incoming.hero?.primaryCtaUrl ?? prev.hero.primaryCtaUrl) || '/contact',
+        secondaryCtaLabel: String(
+          incoming.hero?.secondaryCtaLabel ?? prev.hero.secondaryCtaLabel
+        )
+          .trim()
+          .slice(0, 60),
+        secondaryCtaUrl:
+          sanitizeSafeUrlString(incoming.hero?.secondaryCtaUrl ?? prev.hero.secondaryCtaUrl) ||
+          '/features',
+        heroImage:
+          sanitizeSafeUrlString(incoming.hero?.heroImage ?? prev.hero.heroImage) ||
+          defaults.hero.heroImage,
+        trustNote: String(incoming.hero?.trustNote ?? prev.hero.trustNote).trim().slice(0, 320),
+      };
+
+      const nextPageSeo = {
+        home: sanitizeSeoMeta(incoming.pageSeo?.home, prev.pageSeo.home),
+        features: sanitizeSeoMeta(incoming.pageSeo?.features, prev.pageSeo.features),
+        pricing: sanitizeSeoMeta(incoming.pageSeo?.pricing, prev.pageSeo.pricing),
+        blog: sanitizeSeoMeta(incoming.pageSeo?.blog, prev.pageSeo.blog),
+        contact: sanitizeSeoMeta(incoming.pageSeo?.contact, prev.pageSeo.contact),
+      };
+
+      websiteCmsStore = {
+        ...prev,
+        brandName: String(incoming.brandName ?? prev.brandName).trim().slice(0, 100) || defaults.brandName,
+        headerCtaLabel:
+          String(incoming.headerCtaLabel ?? prev.headerCtaLabel).trim().slice(0, 40) ||
+          defaults.headerCtaLabel,
+        headerCtaUrl:
+          sanitizeSafeUrlString(incoming.headerCtaUrl ?? prev.headerCtaUrl) || '/contact',
+        hero: safeHero,
+        proofStats: Array.isArray(incoming.proofStats)
+          ? incoming.proofStats.slice(0, 8).map((s, idx) => ({
+              id: String(s?.id || `stat-${idx + 1}`).slice(0, 40),
+              value: String(s?.value || '').trim().slice(0, 32),
+              label: String(s?.label || '').trim().slice(0, 100),
+              context: String(s?.context || '').trim().slice(0, 220),
+            }))
+          : prev.proofStats,
+        capabilitiesSection: incoming.capabilitiesSection
+          ? {
+              heading: String(incoming.capabilitiesSection.heading || prev.capabilitiesSection.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.capabilitiesSection.intro || prev.capabilitiesSection.intro)
+                .trim()
+                .slice(0, 400),
+              items: Array.isArray(incoming.capabilitiesSection.items)
+                ? incoming.capabilitiesSection.items.slice(0, 10).map((item, idx) => ({
+                    id: String(item?.id || `cap-${idx + 1}`).slice(0, 40),
+                    indexLabel: String(item?.indexLabel || `0${idx + 1}.`).trim().slice(0, 12),
+                    title: String(item?.title || '').trim().slice(0, 140),
+                    summary: String(item?.summary || '').trim().slice(0, 600),
+                    outcome: String(item?.outcome || '').trim().slice(0, 220),
+                    spanWide: Boolean(item?.spanWide),
+                    image: sanitizeSafeUrlString(item?.image) || undefined,
+                  }))
+                : prev.capabilitiesSection.items,
+            }
+          : prev.capabilitiesSection,
+        workflowShowcase: incoming.workflowShowcase
+          ? {
+              heading: String(incoming.workflowShowcase.heading || prev.workflowShowcase.heading)
+                .trim()
+                .slice(0, 200),
+              description: String(
+                incoming.workflowShowcase.description || prev.workflowShowcase.description
+              )
+                .trim()
+                .slice(0, 400),
+              image:
+                sanitizeSafeUrlString(incoming.workflowShowcase.image) ||
+                prev.workflowShowcase.image,
+              steps: Array.isArray(incoming.workflowShowcase.steps)
+                ? incoming.workflowShowcase.steps.slice(0, 8).map((st, idx) => ({
+                    id: String(st?.id || `wf-${idx + 1}`).slice(0, 40),
+                    label: String(st?.label || '').trim().slice(0, 100),
+                    detail: String(st?.detail || '').trim().slice(0, 400),
+                  }))
+                : prev.workflowShowcase.steps,
+            }
+          : prev.workflowShowcase,
+        caseStudiesSection: incoming.caseStudiesSection
+          ? {
+              heading: String(incoming.caseStudiesSection.heading || prev.caseStudiesSection.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.caseStudiesSection.intro || prev.caseStudiesSection.intro)
+                .trim()
+                .slice(0, 400),
+              items: Array.isArray(incoming.caseStudiesSection.items)
+                ? incoming.caseStudiesSection.items.slice(0, 8).map((cs, idx) => ({
+                    id: String(cs?.id || `case-${idx + 1}`).slice(0, 40),
+                    agencyName: String(cs?.agencyName || '').trim().slice(0, 120),
+                    location: String(cs?.location || '').trim().slice(0, 120),
+                    metric: String(cs?.metric || '').trim().slice(0, 100),
+                    metricContext: String(cs?.metricContext || '').trim().slice(0, 180),
+                    quote: String(cs?.quote || '').trim().slice(0, 600),
+                    authorName: String(cs?.authorName || '').trim().slice(0, 100),
+                    authorRole: String(cs?.authorRole || '').trim().slice(0, 100),
+                  }))
+                : prev.caseStudiesSection.items,
+            }
+          : prev.caseStudiesSection,
+        pricingSection: incoming.pricingSection
+          ? {
+              heading: String(incoming.pricingSection.heading || prev.pricingSection.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.pricingSection.intro || prev.pricingSection.intro)
+                .trim()
+                .slice(0, 400),
+              plans: Array.isArray(incoming.pricingSection.plans)
+                ? incoming.pricingSection.plans.slice(0, 6).map((pl, idx) => ({
+                    id: String(pl?.id || `plan-${idx + 1}`).slice(0, 40),
+                    name: String(pl?.name || '').trim().slice(0, 80),
+                    tagline: String(pl?.tagline || '').trim().slice(0, 160),
+                    priceMonthly: String(pl?.priceMonthly || '').trim().slice(0, 40),
+                    billingNote: String(pl?.billingNote || '').trim().slice(0, 120),
+                    highlighted: Boolean(pl?.highlighted),
+                    ctaLabel: String(pl?.ctaLabel || 'Book a Demo').trim().slice(0, 50),
+                    features: Array.isArray(pl?.features)
+                      ? pl.features.slice(0, 14).map((f) => String(f || '').trim().slice(0, 160)).filter(Boolean)
+                      : [],
+                  }))
+                : prev.pricingSection.plans,
+            }
+          : prev.pricingSection,
+        faqSection: incoming.faqSection
+          ? {
+              heading: String(incoming.faqSection.heading || prev.faqSection.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.faqSection.intro || prev.faqSection.intro)
+                .trim()
+                .slice(0, 400),
+              items: Array.isArray(incoming.faqSection.items)
+                ? incoming.faqSection.items.slice(0, 15).map((f, idx) => ({
+                    id: String(f?.id || `faq-${idx + 1}`).slice(0, 40),
+                    question: String(f?.question || '').trim().slice(0, 240),
+                    answer: String(f?.answer || '').trim().slice(0, 800),
+                  }))
+                : prev.faqSection.items,
+            }
+          : prev.faqSection,
+        featuresPage: incoming.featuresPage
+          ? {
+              heading: String(incoming.featuresPage.heading || prev.featuresPage.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.featuresPage.intro || prev.featuresPage.intro)
+                .trim()
+                .slice(0, 400),
+              chapters: Array.isArray(incoming.featuresPage.chapters)
+                ? incoming.featuresPage.chapters.slice(0, 12).map((ch, idx) => ({
+                    id: String(ch?.id || `feat-${idx + 1}`).slice(0, 40),
+                    indexLabel: String(ch?.indexLabel || `0${idx + 1}.`).trim().slice(0, 12),
+                    moduleName: String(ch?.moduleName || '').trim().slice(0, 80),
+                    headline: String(ch?.headline || '').trim().slice(0, 180),
+                    description: String(ch?.description || '').trim().slice(0, 800),
+                    highlights: Array.isArray(ch?.highlights)
+                      ? ch.highlights.slice(0, 10).map((h) => String(h || '').trim().slice(0, 200)).filter(Boolean)
+                      : [],
+                    image: sanitizeSafeUrlString(ch?.image) || undefined,
+                  }))
+                : prev.featuresPage.chapters,
+            }
+          : prev.featuresPage,
+        contactPage: incoming.contactPage
+          ? {
+              heading: String(incoming.contactPage.heading || prev.contactPage.heading)
+                .trim()
+                .slice(0, 200),
+              intro: String(incoming.contactPage.intro || prev.contactPage.intro)
+                .trim()
+                .slice(0, 400),
+              email: String(incoming.contactPage.email || prev.contactPage.email).trim().slice(0, 160),
+              phone: String(incoming.contactPage.phone || prev.contactPage.phone).trim().slice(0, 40),
+              whatsapp: String(incoming.contactPage.whatsapp || prev.contactPage.whatsapp)
+                .trim()
+                .slice(0, 40),
+              officeAddress: String(
+                incoming.contactPage.officeAddress || prev.contactPage.officeAddress
+              )
+                .trim()
+                .slice(0, 260),
+              businessHours: String(
+                incoming.contactPage.businessHours || prev.contactPage.businessHours
+              )
+                .trim()
+                .slice(0, 140),
+            }
+          : prev.contactPage,
+        footer: incoming.footer
+          ? {
+              summary: String(incoming.footer.summary || prev.footer.summary).trim().slice(0, 320),
+              copyright: String(incoming.footer.copyright || prev.footer.copyright)
+                .trim()
+                .slice(0, 140),
+            }
+          : prev.footer,
+        pageSeo: nextPageSeo,
+        blogs: prev.blogs,
+        updatedAt: new Date().toISOString(),
+      };
+
+      persistWebsiteCmsStore();
+      res.json({ ok: true, cms: websiteCmsStore });
+    }
+  );
+
+  app.post(
+    '/api/website/blogs',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const title = String(req.body?.title || '').trim().slice(0, 180);
+      const excerpt = String(req.body?.excerpt || '').trim().slice(0, 400);
+      const content = String(req.body?.content || '').trim().slice(0, 25000);
+      if (!title || !content) {
+        res.status(400).json({ error: 'Blog title and article content are required.' });
+        return;
+      }
+
+      let baseSlug = sanitizeSlug(req.body?.slug || title);
+      let slug = baseSlug;
+      let suffix = 2;
+      while (websiteCmsStore.blogs.some((b) => b.slug === slug)) {
+        slug = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+
+      const nowIso = new Date().toISOString();
+      const coverImage = sanitizeSafeUrlString(req.body?.coverImage) || 'media:blog_whatsapp';
+      const defaultSeo: SeoMeta = {
+        title: `${title.slice(0, 46)} | Assist CRM`,
+        description: excerpt.slice(0, 158) || content.slice(0, 158),
+        keywords: '',
+        canonicalUrl: '',
+        robots: 'index,follow',
+        ogTitle: title,
+        ogDescription: excerpt || content.slice(0, 160),
+        ogImage: coverImage,
+        twitterCard: 'summary_large_image',
+        schemaType: 'Article',
+      };
+
+      const post: BlogPost = {
+        id: `blog_${crypto.randomBytes(6).toString('hex')}`,
+        slug,
+        title,
+        excerpt: excerpt || content.slice(0, 200),
+        content,
+        category: String(req.body?.category || 'Travel Operations').trim().slice(0, 60),
+        authorName: String(req.body?.authorName || req.session?.name || 'Editorial Team')
+          .trim()
+          .slice(0, 80),
+        authorRole: String(req.body?.authorRole || 'Assist CRM Team').trim().slice(0, 80),
+        coverImage,
+        readTimeMinutes: Math.max(
+          1,
+          Math.min(60, Number(req.body?.readTimeMinutes) || Math.ceil(content.split(/\s+/).length / 200))
+        ),
+        status: req.body?.status === 'draft' ? 'draft' : 'published',
+        featured: Boolean(req.body?.featured),
+        publishedAt: String(req.body?.publishedAt || nowIso.slice(0, 10)).slice(0, 24),
+        updatedAt: nowIso,
+        seo: sanitizeSeoMeta(req.body?.seo, defaultSeo),
+      };
+
+      if (post.featured) {
+        websiteCmsStore.blogs = websiteCmsStore.blogs.map((b) => ({ ...b, featured: false }));
+      }
+      websiteCmsStore.blogs = [post, ...websiteCmsStore.blogs];
+      websiteCmsStore.updatedAt = nowIso;
+      persistWebsiteCmsStore();
+
+      res.json({ ok: true, post, cms: websiteCmsStore });
+    }
+  );
+
+  app.put(
+    '/api/website/blogs/:id',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const existing = websiteCmsStore.blogs.find((b) => b.id === id);
+      if (!existing) {
+        res.status(404).json({ error: 'Blog post not found.' });
+        return;
+      }
+
+      const title = String(req.body?.title ?? existing.title).trim().slice(0, 180);
+      const excerpt = String(req.body?.excerpt ?? existing.excerpt).trim().slice(0, 400);
+      const content = String(req.body?.content ?? existing.content).trim().slice(0, 25000);
+      if (!title || !content) {
+        res.status(400).json({ error: 'Blog title and content cannot be empty.' });
+        return;
+      }
+
+      let slug = existing.slug;
+      if (req.body?.slug !== undefined) {
+        const requestedSlug = sanitizeSlug(req.body.slug || title);
+        const collision = websiteCmsStore.blogs.some((b) => b.id !== id && b.slug === requestedSlug);
+        slug = collision ? `${requestedSlug}-${Date.now().toString().slice(-4)}` : requestedSlug;
+      }
+
+      const nowIso = new Date().toISOString();
+      const coverImage =
+        sanitizeSafeUrlString(req.body?.coverImage ?? existing.coverImage) || existing.coverImage;
+      const updated: BlogPost = {
+        ...existing,
+        slug,
+        title,
+        excerpt,
+        content,
+        category: String(req.body?.category ?? existing.category).trim().slice(0, 60),
+        authorName: String(req.body?.authorName ?? existing.authorName).trim().slice(0, 80),
+        authorRole: String(req.body?.authorRole ?? existing.authorRole).trim().slice(0, 80),
+        coverImage,
+        readTimeMinutes: Math.max(
+          1,
+          Math.min(60, Number(req.body?.readTimeMinutes ?? existing.readTimeMinutes) || 4)
+        ),
+        status: req.body?.status === 'draft' ? 'draft' : 'published',
+        featured: req.body?.featured !== undefined ? Boolean(req.body.featured) : existing.featured,
+        publishedAt: String(req.body?.publishedAt ?? existing.publishedAt).slice(0, 24),
+        updatedAt: nowIso,
+        seo: sanitizeSeoMeta(req.body?.seo, existing.seo),
+      };
+
+      websiteCmsStore.blogs = websiteCmsStore.blogs.map((b) => {
+        if (b.id === id) return updated;
+        return updated.featured ? { ...b, featured: false } : b;
+      });
+      websiteCmsStore.updatedAt = nowIso;
+      persistWebsiteCmsStore();
+
+      res.json({ ok: true, post: updated, cms: websiteCmsStore });
+    }
+  );
+
+  app.delete(
+    '/api/website/blogs/:id',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const before = websiteCmsStore.blogs.length;
+      websiteCmsStore.blogs = websiteCmsStore.blogs.filter((b) => b.id !== id);
+      if (websiteCmsStore.blogs.length === before) {
+        res.status(404).json({ error: 'Blog post not found.' });
+        return;
+      }
+      websiteCmsStore.updatedAt = new Date().toISOString();
+      persistWebsiteCmsStore();
+      res.json({ ok: true, cms: websiteCmsStore });
+    }
+  );
+
+  app.patch(
+    '/api/website/demo-requests/:id',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      const status = req.body?.status;
+      if (status !== 'new' && status !== 'contacted' && status !== 'scheduled') {
+        res.status(400).json({ error: 'Invalid status.' });
+        return;
+      }
+      const found = websiteDemoRequests.find((r) => r.id === id);
+      if (!found) {
+        res.status(404).json({ error: 'Demo request not found.' });
+        return;
+      }
+      found.status = status;
+      persistWebsiteCmsStore();
+      res.json({ ok: true });
+    }
+  );
+
+  app.delete(
+    '/api/website/demo-requests/:id',
+    requireScope(['super_admin']),
+    (req: AuthedRequest, res: Response) => {
+      const id = String(req.params.id || '');
+      websiteDemoRequests = websiteDemoRequests.filter((r) => r.id !== id);
+      persistWebsiteCmsStore();
+      res.json({ ok: true });
+    }
+  );
+
+  // ---------------- SEO SITEMAP & ROBOTS ----------------
+
+  app.get('/robots.txt', (req: Request, res: Response) => {
+    const origin = resolveRequestOrigin(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Allow: /features',
+        'Allow: /pricing',
+        'Allow: /blog',
+        'Allow: /contact',
+        'Allow: /marketplace',
+        'Disallow: /crm',
+        'Disallow: /super-admin',
+        'Disallow: /api/',
+        `Sitemap: ${origin}/sitemap.xml`,
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req: Request, res: Response) => {
+    const origin = resolveRequestOrigin(req);
+    const staticPages: { path: string; key: WebsitePageKey; priority: string }[] = [
+      { path: '/', key: 'home', priority: '1.0' },
+      { path: '/features', key: 'features', priority: '0.9' },
+      { path: '/pricing', key: 'pricing', priority: '0.9' },
+      { path: '/blog', key: 'blog', priority: '0.8' },
+      { path: '/contact', key: 'contact', priority: '0.8' },
+    ];
+
+    const urls: string[] = [];
+    for (const p of staticPages) {
+      const seo = websiteCmsStore.pageSeo[p.key];
+      if (seo.robots.startsWith('noindex')) continue;
+      urls.push(
+        `  <url>\n    <loc>${escapeHtmlAttr(`${origin}${p.path}`)}</loc>\n    <lastmod>${escapeHtmlAttr(
+          websiteCmsStore.updatedAt.slice(0, 10)
+        )}</lastmod>\n    <priority>${p.priority}</priority>\n  </url>`
+      );
+    }
+
+    for (const post of websiteCmsStore.blogs) {
+      if (post.status !== 'published' || post.seo.robots.startsWith('noindex')) continue;
+      urls.push(
+        `  <url>\n    <loc>${escapeHtmlAttr(`${origin}/blog/${encodeURIComponent(post.slug)}`)}</loc>\n    <lastmod>${escapeHtmlAttr(
+          (post.updatedAt || post.publishedAt).slice(0, 10)
+        )}</lastmod>\n    <priority>0.7</priority>\n  </url>`
+      );
+    }
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join(
+        '\n'
+      )}\n</urlset>`
+    );
+  });
+
   // ---------------- SUPER ADMIN SELF-HOST DEPLOYMENT EXPORT ----------------
 
   app.get(
@@ -1396,10 +2207,17 @@ export class ErrorOverlay extends HTMLElement {}
     app.use('/api', (_req: Request, res: Response) => {
       res.status(404).json({ error: 'API endpoint not found.' });
     });
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
       const indexHtml = path.join(distDir, 'index.html');
       if (fs.existsSync(indexHtml)) {
-        res.sendFile(indexHtml);
+        try {
+          const rawHtml = fs.readFileSync(indexHtml, 'utf8');
+          const seoHtml = injectDynamicSeoIntoHtml(rawHtml, req);
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.send(seoHtml);
+        } catch {
+          res.sendFile(indexHtml);
+        }
       } else {
         res
           .status(404)

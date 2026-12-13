@@ -1,11 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+
+function resolveSafeSuperAdminTarget(raw: unknown): string {
+  if (
+    typeof raw === 'string' &&
+    raw.startsWith('/super-admin') &&
+    !raw.startsWith('/super-admin/login') &&
+    !raw.startsWith('//')
+  ) {
+    return raw;
+  }
+  return '/super-admin';
+}
 
 export const SuperAdminLoginPage: React.FC = () => {
   const { superAdminUser, fetchSuperAdminStatus, setupSuperAdmin, loginSuperAdmin } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectTarget = resolveSafeSuperAdminTarget(
+    (location.state as { from?: unknown } | null)?.from
+  );
 
   const [needsSetup, setNeedsSetup] = useState(false);
   const [envConfigured, setEnvConfigured] = useState(false);
@@ -21,9 +37,9 @@ export const SuperAdminLoginPage: React.FC = () => {
 
   useEffect(() => {
     if (superAdminUser) {
-      navigate('/super-admin', { replace: true });
+      navigate(redirectTarget, { replace: true });
     }
-  }, [superAdminUser, navigate]);
+  }, [superAdminUser, navigate, redirectTarget]);
 
   useEffect(() => {
     let active = true;
@@ -66,7 +82,7 @@ export const SuperAdminLoginPage: React.FC = () => {
         setError(res.error || 'Setup failed.');
         return;
       }
-      navigate('/super-admin', { replace: true });
+      navigate(redirectTarget, { replace: true });
       return;
     }
 
@@ -77,7 +93,7 @@ export const SuperAdminLoginPage: React.FC = () => {
       setError(res.error || 'Invalid credentials.');
       return;
     }
-    navigate('/super-admin', { replace: true });
+    navigate(redirectTarget, { replace: true });
   };
 
   return (

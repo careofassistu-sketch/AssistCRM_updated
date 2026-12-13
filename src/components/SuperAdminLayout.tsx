@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
-import { Link, Outlet, useNavigate } from 'react-router-dom';
-import { CheckCircle2, Compass, KeyRound, LogOut, ShieldCheck, X } from 'lucide-react';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import {
+  Building2,
+  CheckCircle2,
+  Compass,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  LogOut,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export const SuperAdminLayout: React.FC = () => {
@@ -63,29 +73,68 @@ export const SuperAdminLayout: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-paper text-ink flex flex-col">
-      <header className="sticky top-0 z-30 h-16 bg-ink text-white border-b border-white/10">
-        <div className="max-w-[1440px] mx-auto h-full px-4 lg:px-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-marigold" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-[11px] uppercase tracking-wider text-marigold font-semibold">
-                Super Admin Portal
+      <header className="sticky top-0 z-30 bg-ink text-white border-b border-white/10">
+        <div className="max-w-[1440px] mx-auto h-16 px-4 lg:px-8 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-marigold" />
               </div>
-              <div className="font-display text-base font-semibold truncate leading-tight">
-                Assist CRM Platform Governance
+              <div className="min-w-0">
+                <div className="text-[11px] uppercase tracking-wider text-marigold font-semibold">
+                  Super Admin Portal
+                </div>
+                <div className="font-display text-base font-semibold truncate leading-tight">
+                  Assist CRM Governance
+                </div>
               </div>
             </div>
+
+            <nav className="hidden md:flex items-center gap-1" aria-label="Super Admin navigation">
+              <NavLink
+                to="/super-admin"
+                end
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-white/15 text-white'
+                      : 'text-white/70 hover:text-white hover:bg-white/10'
+                  }`
+                }
+              >
+                <Building2 className="w-3.5 h-3.5 text-marigold" />
+                Tenants & CRM
+              </NavLink>
+              <NavLink
+                to="/super-admin/website"
+                className={({ isActive }) =>
+                  `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-white/15 text-white'
+                      : 'text-white/70 hover:text-white hover:bg-white/10'
+                  }`
+                }
+              >
+                <Globe className="w-3.5 h-3.5 text-marigold" />
+                Website CMS, Blog & SEO
+              </NavLink>
+            </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <span className="hidden md:inline text-xs text-white/70 font-mono">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden xl:inline text-xs text-white/70 font-mono mr-1">
               {superAdminUser?.email}
             </span>
             <Link
-              to="/marketplace"
+              to="/"
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-marigold" />
+              Live Site
+            </Link>
+            <Link
+              to="/marketplace"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
             >
               <Compass className="w-3.5 h-3.5 text-marigold" />
               Marketplace
@@ -103,7 +152,7 @@ export const SuperAdminLayout: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
             >
               <KeyRound className="w-3.5 h-3.5 text-marigold" />
-              Change Password
+              <span className="hidden sm:inline">Change Password</span>
             </button>
             <button
               type="button"
@@ -114,6 +163,33 @@ export const SuperAdminLayout: React.FC = () => {
               Sign Out
             </button>
           </div>
+        </div>
+
+        {/* Mobile Super Admin Section Switcher */}
+        <div className="md:hidden border-t border-white/10 px-4 py-2 flex items-center gap-2">
+          <NavLink
+            to="/super-admin"
+            end
+            className={({ isActive }) =>
+              `flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                isActive ? 'bg-white/15 text-white' : 'text-white/70'
+              }`
+            }
+          >
+            <Building2 className="w-3.5 h-3.5 text-marigold" />
+            Tenants
+          </NavLink>
+          <NavLink
+            to="/super-admin/website"
+            className={({ isActive }) =>
+              `flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                isActive ? 'bg-white/15 text-white' : 'text-white/70'
+              }`
+            }
+          >
+            <Globe className="w-3.5 h-3.5 text-marigold" />
+            Website & SEO
+          </NavLink>
         </div>
       </header>
 
